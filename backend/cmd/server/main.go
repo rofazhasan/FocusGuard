@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -243,6 +245,7 @@ func main() {
 
 	// Public Health & Readiness
 	r.Get("/health", health.Handler)
+	r.Get("/api/v1/health", health.Handler)
 	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
 		if db != nil {
 			if pingErr := db.Ping(); pingErr != nil {
@@ -371,6 +374,9 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
+	lanStopCh := make(chan struct{})
+	go startLANDiscoveryResponder(lanStopCh, port)
+
 	go func() {
 		logger.Info("FocusGuard Multi-Device Server running", "port", port)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -383,6 +389,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
+	close(lanStopCh)
 	logger.Info("Shutting down FocusGuard Server...")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -393,4 +400,92 @@ func main() {
 	}
 
 	logger.Info("FocusGuard Server exited cleanly.")
+}
+
+func localLANIPv4s() []string {
+	var ips []string
+	seen := make(map[string]bool)
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ips
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			s := ip4.String()
+			if !seen[s] {
+				seen[s] = true
+				ips = append(ips, s)
+			}
+		}
+	}
+	return ips
+}
+
+func startLANDiscoveryResponder(stopCh <-chan struct{}, apiPort string) {
+	proxyPort := os.Getenv("WEB_PROXY_PORT")
+	if proxyPort == "" {
+		proxyPort = "3001"
+	}
+	pc, err := net.ListenPacket("udp4", ":38491")
+	if err != nil {
+		logger.Warn("LAN UDP discovery listener unavailable", "error", err)
+		return
+	}
+	logger.Info("FocusGuard LAN UDP discovery listening", "udpPort", 38491, "proxyPort", proxyPort, "apiPort", apiPort)
+
+	go func() {
+		<-stopCh
+		_ = pc.Close()
+	}()
+
+	buf := make([]byte, 512)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			select {
+			case <-stopCh:
+				return
+			default:
+				continue
+			}
+		}
+		msg := strings.TrimSpace(string(buf[:n]))
+		if !strings.HasPrefix(msg, "FOCUSGUARD_DISCOVER") {
+			continue
+		}
+		ips := localLANIPv4s()
+		urls := make([]string, 0, len(ips)*2)
+		for _, ip := range ips {
+			urls = append(urls, fmt.Sprintf("http://%s:%s/api/v1", ip, proxyPort))
+		}
+		if apiPort != "" && apiPort != proxyPort {
+			for _, ip := range ips {
+				urls = append(urls, fmt.Sprintf("http://%s:%s/api/v1", ip, apiPort))
+			}
+		}
+		payload, _ := json.Marshal(map[string]interface{}{
+			"service":   "focusguard",
+			"proxyPort": proxyPort,
+			"apiPort":   apiPort,
+			"ips":       ips,
+			"urls":      urls,
+			"timestamp": time.Now().Unix(),
+		})
+		_, _ = pc.WriteTo(payload, addr)
+	}
 }

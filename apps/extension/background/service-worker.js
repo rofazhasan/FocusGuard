@@ -48,6 +48,9 @@ let cachedDeviceId = null;
 let currentNetworkState = 'OFFLINE'; // ONLINE | DEGRADED | OFFLINE | RECONNECTING | SYNCING
 let reconnectAttempts = 0;
 let reconnectTimeoutId = null;
+let lastWsToken = null;
+let wsOpenedAt = 0;
+let wsFastCloseCount = 0;
 
 async function setNetworkState(newState) {
   if (currentNetworkState === newState) return;
@@ -380,11 +383,17 @@ function startHeartbeatLoop() {
     if (wsConnection && wsConnection.readyState === WebSocket.OPEN) {
       const devId = await getOrCreateDeviceId();
       const incognitoAllowed = await checkIncognitoAccess();
+      const activeDomain = (typeof sessionTracker !== 'undefined' && sessionTracker.currentDomain) ? sessionTracker.currentDomain : '';
       wsConnection.send(JSON.stringify({
         type: 'HEARTBEAT',
         deviceId: devId,
         platform: 'WEB_EXTENSION',
+        activeTarget: activeDomain,
         incognitoAllowed: incognitoAllowed,
+        healthMetadata: {
+          activeTarget: activeDomain,
+          incognitoAllowed: incognitoAllowed
+        },
         timestamp: Date.now()
       }));
     }
@@ -436,6 +445,8 @@ async function connectWebSocket(forceReconnect = false) {
 
   try {
     const token = await getOrFetchAuthToken();
+    lastWsToken = token;
+    wsOpenedAt = 0;
     const wsUrl = token ? `${WS_URL}?token=${token}` : WS_URL;
     const socket = new WebSocket(wsUrl);
     wsConnection = socket;
@@ -444,9 +455,12 @@ async function connectWebSocket(forceReconnect = false) {
       if (socket !== wsConnection) return;
       console.log('[FocusGuard Extension] Real-time WebSocket connected');
       reconnectAttempts = 0;
+      wsFastCloseCount = 0;
+      wsOpenedAt = Date.now();
       await setNetworkState('ONLINE');
       const devId = await getOrCreateDeviceId();
       const incognitoAllowed = await checkIncognitoAccess();
+      const activeDomain = (typeof sessionTracker !== 'undefined' && sessionTracker.currentDomain) ? sessionTracker.currentDomain : '';
       let devName = 'Google Chrome Extension';
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         const stored = await chrome.storage.local.get(['focusguard_device_name']);
@@ -464,7 +478,12 @@ async function connectWebSocket(forceReconnect = false) {
         deviceId: devId,
         deviceName: devName,
         platform: 'WEB_EXTENSION',
+        activeTarget: activeDomain,
         incognitoAllowed: incognitoAllowed,
+        healthMetadata: {
+          activeTarget: activeDomain,
+          incognitoAllowed: incognitoAllowed
+        },
         timestamp: Date.now()
       }));
       startHeartbeatLoop();
@@ -472,11 +491,28 @@ async function connectWebSocket(forceReconnect = false) {
       checkActiveFocusFromServer();
     };
 
-    socket.onclose = () => {
+    socket.onclose = async () => {
       if (socket !== wsConnection) return;
       wsConnection = null;
-      console.log('[FocusGuard Extension] WS closed, scheduling reconnect...');
       if (heartbeatInterval) clearInterval(heartbeatInterval);
+
+      const closedQuickly = wsOpenedAt === 0 || (Date.now() - wsOpenedAt < 3000);
+      if (closedQuickly) {
+        wsFastCloseCount++;
+        if (wsFastCloseCount >= 2 && lastWsToken) {
+          console.warn('[FocusGuard Extension] WS closed before upgrade cleanly; refreshing stale auth token...');
+          authToken = null;
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            const stored = await chrome.storage.local.get(['focusguard_token', 'focusguard_device_token']);
+            const keysToClear = [];
+            if (stored.focusguard_token === lastWsToken) keysToClear.push('focusguard_token');
+            if (stored.focusguard_device_token === lastWsToken) keysToClear.push('focusguard_device_token');
+            if (keysToClear.length > 0) await chrome.storage.local.remove(keysToClear);
+          }
+          lastWsToken = null;
+        }
+      }
+      console.log('[FocusGuard Extension] WS closed, scheduling reconnect...');
       scheduleReconnect();
     };
 

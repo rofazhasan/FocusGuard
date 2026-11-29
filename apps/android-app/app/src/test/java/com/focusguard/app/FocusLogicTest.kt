@@ -143,4 +143,13 @@ class FocusLogicTest {
         assertFalse(FocusLogic.shouldBlock("com.android.settings", emptySet(), false, own))
         assertTrue(FocusLogic.shouldBlock("com.android.settings", emptySet(), true, own))
     }
+
+    @Test
+    fun remoteLockdownBlocksDistractingAppsWhileAllowingLauncherAndDialer() {
+        assertTrue(FocusLogic.shouldBlock("com.google.android.youtube", emptySet(), false, own, remoteLocked = true))
+        assertTrue(FocusLogic.shouldBlock("com.android.chrome", emptySet(), false, own, remoteLocked = true))
+        assertFalse(FocusLogic.shouldBlock("com.android.launcher3", emptySet(), false, own, remoteLocked = true))
+        assertFalse(FocusLogic.shouldBlock("com.android.dialer", emptySet(), false, own, remoteLocked = true))
+        assertFalse(FocusLogic.shouldBlock(own, emptySet(), false, own, remoteLocked = true))
+    }
 }

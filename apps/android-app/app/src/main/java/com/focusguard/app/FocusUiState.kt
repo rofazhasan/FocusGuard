@@ -49,6 +49,8 @@ class FocusUiState(private val context: Context) {
         private set
     var remoteLockReason by mutableStateOf("")
         private set
+    var lastNudgeMessage by mutableStateOf("")
+        private set
     var policyVersion by mutableIntStateOf(1)
         private set
     var lastSyncAt by mutableLongStateOf(0L)
@@ -85,6 +87,7 @@ class FocusUiState(private val context: Context) {
         pendingSessionId = FocusPrefs.pendingSessionId(context)
         remoteLocked = FocusPrefs.isRemoteLocked(context)
         remoteLockReason = FocusPrefs.remoteLockReason(context)
+        lastNudgeMessage = FocusPrefs.lastNudgeMessage(context)
         policyVersion = FocusPrefs.policyVersion(context)
         lastSyncAt = FocusPrefs.lastSyncAt(context)
         version++
@@ -202,6 +205,11 @@ class FocusUiState(private val context: Context) {
         syncStatusMessage = res.second
         refresh()
         return res
+    }
+
+    fun dismissNudge() {
+        FocusPrefs.clearLastNudge(context)
+        refresh()
     }
 
     fun unpairBackend() {

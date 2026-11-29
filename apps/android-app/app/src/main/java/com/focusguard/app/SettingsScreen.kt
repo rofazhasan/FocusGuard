@@ -44,7 +44,8 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
     val scope = rememberCoroutineScope()
     val locked = state.protectionLocked(now.value)
 
-    var serverUrl by remember(state.backendUrl) { mutableStateOf(state.backendUrl) }
+    var serverUrl by remember(state.backendUrl) { mutableStateOf("") }
+    var showAdvancedUrl by remember { mutableStateOf(false) }
     var deviceName by remember(state.deviceName) { mutableStateOf(state.deviceName) }
     var pairingCode by remember { mutableStateOf("") }
 
@@ -89,6 +90,7 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                         }
                         Text(
                             text = "Device: ${state.deviceName} (${state.deviceId.take(8)}…)\n" +
+                                "Server: ${state.backendUrl} (auto-switches on Wi-Fi IP changes)\n" +
                                 "Policy v${state.policyVersion} • ${state.remoteBlocked.size} synced targets • Last sync: $lastSyncText",
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -122,32 +124,18 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                         }
                     } else {
                         Text(
-                            text = "Connect to the FocusGuard Command Center to receive live policies, telemetry sync, and remote commands.",
+                            text = "Enter the 6-character pairing code from the FocusGuard Web Dashboard. If both devices are on the same Wi-Fi, the server is detected automatically — no IP needed.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = { serverUrl = it },
-                            label = { Text("Backend API URL") },
-                            placeholder = { Text(FocusPrefs.DEFAULT_BACKEND_URL) },
+                            value = pairingCode,
+                            onValueChange = { pairingCode = it.uppercase() },
+                            label = { Text("Pairing Code (FG-XXXXXX)") },
+                            placeholder = { Text("FG-123456") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AssistChip(
-                                onClick = { serverUrl = "http://192.168.1.102:3001/api/v1" },
-                                label = { Text("Wi-Fi LAN") }
-                            )
-                            AssistChip(
-                                onClick = { serverUrl = "http://127.0.0.1:3001/api/v1" },
-                                label = { Text("USB ADB") }
-                            )
-                            AssistChip(
-                                onClick = { serverUrl = "http://10.0.2.2:3001/api/v1" },
-                                label = { Text("Emulator") }
-                            )
-                        }
                         OutlinedTextField(
                             value = deviceName,
                             onValueChange = { deviceName = it },
@@ -155,13 +143,33 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(
-                            value = pairingCode,
-                            onValueChange = { pairingCode = it.uppercase() },
-                            label = { Text("Pairing Code (FG-XXXXXX)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        TextButton(onClick = { showAdvancedUrl = !showAdvancedUrl }) {
+                            Text(if (showAdvancedUrl) "Hide Manual Server URL" else "Advanced: Override Server URL (Optional)")
+                        }
+                        if (showAdvancedUrl) {
+                            OutlinedTextField(
+                                value = serverUrl,
+                                onValueChange = { serverUrl = it },
+                                label = { Text("Backend API URL (Optional)") },
+                                placeholder = { Text("Auto-detected on same Wi-Fi") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AssistChip(
+                                    onClick = { serverUrl = "" },
+                                    label = { Text("Auto Wi-Fi") }
+                                )
+                                AssistChip(
+                                    onClick = { serverUrl = "http://127.0.0.1:3001/api/v1" },
+                                    label = { Text("USB ADB") }
+                                )
+                                AssistChip(
+                                    onClick = { serverUrl = "http://10.0.2.2:3001/api/v1" },
+                                    label = { Text("Emulator") }
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
@@ -173,7 +181,7 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                                 enabled = !state.isSyncing && pairingCode.isNotBlank(),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(if (state.isSyncing) "Pairing…" else "Pair Device")
+                                Text(if (state.isSyncing) "Finding & Pairing…" else "Pair Device")
                             }
                             if (state.pendingSessionId.isNotBlank()) {
                                 OutlinedButton(

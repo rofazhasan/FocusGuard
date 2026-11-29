@@ -1037,6 +1037,37 @@ function renderKPICards() {
 // ============================================================================
 function renderAppsDeviceSelector() {
   const box = document.getElementById("apps-device-selector");
+  const hostToolbar = document.getElementById("host-quick-launch-group");
+  const remoteToolbar = document.getElementById("paired-device-control-group");
+  const nameInput = document.getElementById("block-app-name-input");
+  const isRemote = Boolean(state.selectedAppDeviceId && state.selectedAppDeviceId !== "LOCAL");
+
+  if (hostToolbar) hostToolbar.style.display = isRemote ? "none" : "block";
+  if (remoteToolbar) {
+    if (isRemote) {
+      const dev = (state.devices || []).find(d => d.id === state.selectedAppDeviceId);
+      const safeId = escapeAttr(state.selectedAppDeviceId);
+      const safeName = escapeAttr(dev?.deviceName || state.selectedDeviceAppsPayload?.deviceName || "Paired Device");
+      remoteToolbar.style.display = "block";
+      remoteToolbar.innerHTML = `
+        <span class="form-label">Remote Actions for ${escapeHtml(dev?.deviceName || "Paired Device")}:</span>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
+          <button class="btn btn-sm btn-danger" onclick="window.dispatchDeviceCommand('${safeId}', 'LOCKDOWN_DEVICE')">🚨 Lockdown Device</button>
+          <button class="btn btn-sm btn-outline-success" onclick="window.dispatchDeviceCommand('${safeId}', 'UNLOCK_DEVICE')">🔓 Unlock</button>
+          <button class="btn btn-sm btn-secondary" onclick="window.openRemoteCommandModal('${safeId}', '${safeName}')">💬 Nudge / Push URL</button>
+        </div>
+      `;
+    } else {
+      remoteToolbar.style.display = "none";
+      remoteToolbar.innerHTML = "";
+    }
+  }
+  if (nameInput) {
+    nameInput.placeholder = isRemote
+      ? "e.g. YouTube, Instagram, com.google.android.youtube"
+      : "e.g. Discord, Spotify, Steam, Messages";
+  }
+
   if (!box) return;
   const hostBtn = `
     <button class="filter-chip ${state.selectedAppDeviceId === "LOCAL" ? "active" : ""}" onclick="window.selectAppDevice('LOCAL')">

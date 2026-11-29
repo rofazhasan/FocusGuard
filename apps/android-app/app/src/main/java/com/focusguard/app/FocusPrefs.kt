@@ -60,6 +60,10 @@ object FocusPrefs {
     private const val KEY_SYNC_SEQUENCE = "syncSequence"
     private const val KEY_LAST_FG_PKG = "lastForegroundPackage"
     private const val KEY_LAST_FG_LABEL = "lastForegroundLabel"
+    private const val KEY_APP_USAGE_DAY = "appUsageDay"
+    private const val KEY_APP_USAGE_SECONDS = "appUsageSeconds"
+    private const val KEY_LAST_NUDGE = "lastNudgeMessage"
+    private const val KEY_LAST_NUDGE_AT = "lastNudgeAt"
 
     private const val DAY_MS = 86_400_000L
 
@@ -275,6 +279,47 @@ object FocusPrefs {
     fun lastForegroundPackage(context: Context): String = prefs(context).getString(KEY_LAST_FG_PKG, "") ?: ""
 
     fun lastForegroundLabel(context: Context): String = prefs(context).getString(KEY_LAST_FG_LABEL, "") ?: ""
+
+    @Synchronized
+    fun incrementAppUsageSeconds(context: Context, pkg: String, deltaSeconds: Int) {
+        if (pkg.isBlank() || deltaSeconds <= 0) return
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        val storedDay = p.getString(KEY_APP_USAGE_DAY, "") ?: ""
+        val map = if (storedDay == today) readJson(context, KEY_APP_USAGE_SECONDS) else JSONObject()
+        map.put(pkg, map.optInt(pkg, 0) + deltaSeconds)
+        p.edit()
+            .putString(KEY_APP_USAGE_DAY, today)
+            .putString(KEY_APP_USAGE_SECONDS, map.toString())
+            .apply()
+    }
+
+    @Synchronized
+    fun todayAppUsageSeconds(context: Context): Map<String, Int> {
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        if ((p.getString(KEY_APP_USAGE_DAY, "") ?: "") != today) return emptyMap()
+        val obj = readJson(context, KEY_APP_USAGE_SECONDS)
+        val out = mutableMapOf<String, Int>()
+        obj.keys().forEach { k ->
+            val v = obj.optInt(k, 0)
+            if (v > 0) out[k] = v
+        }
+        return out
+    }
+
+    fun setLastNudge(context: Context, message: String) {
+        prefs(context).edit()
+            .putString(KEY_LAST_NUDGE, message)
+            .putLong(KEY_LAST_NUDGE_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun lastNudgeMessage(context: Context): String = prefs(context).getString(KEY_LAST_NUDGE, "") ?: ""
+
+    fun clearLastNudge(context: Context) {
+        prefs(context).edit().remove(KEY_LAST_NUDGE).remove(KEY_LAST_NUDGE_AT).apply()
+    }
 
     @Synchronized
     fun nextSyncSequence(context: Context): Int {

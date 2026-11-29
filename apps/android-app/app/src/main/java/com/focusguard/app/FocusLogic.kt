@@ -124,14 +124,40 @@ object FocusLogic {
         return if (m < 60) "${m}m" else if (m % 60 == 0) "${m / 60}h" else "${m / 60}h ${m % 60}m"
     }
 
+    private val LOCKDOWN_SAFE_PACKAGES: Set<String> = setOf(
+        "com.android.dialer",
+        "com.google.android.dialer",
+        "com.samsung.android.dialer",
+        "com.android.incallui",
+        "com.samsung.android.incallui",
+        "com.android.server.telecom",
+        "com.android.emergency",
+        "com.sec.android.app.launcher",
+        "com.google.android.apps.nexuslauncher",
+        "com.android.launcher3",
+        "com.miui.home",
+        "com.oppo.launcher",
+        "com.oneplus.launcher"
+    )
+
+    fun isSafeDuringLockdown(packageName: String): Boolean {
+        if (packageName in LOCKDOWN_SAFE_PACKAGES) return true
+        val lower = packageName.lowercase(Locale.US)
+        return "launcher" in lower || "dialer" in lower || "incallui" in lower || "emergency" in lower
+    }
+
     fun shouldBlock(
         packageName: String,
         blockedApps: Set<String>,
         protectSettings: Boolean,
-        ownPackage: String
+        ownPackage: String,
+        remoteLocked: Boolean = false
     ): Boolean {
         if (packageName == ownPackage) return false
         if (packageName in blockedApps) return true
+        if (remoteLocked) {
+            return !isSafeDuringLockdown(packageName)
+        }
         return protectSettings && packageName in PROTECTED_PACKAGES
     }
 

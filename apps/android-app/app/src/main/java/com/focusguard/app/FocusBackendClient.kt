@@ -1,8 +1,16 @@
 package com.focusguard.app
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -11,12 +19,21 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class PairOutcome(
     val ok: Boolean,
@@ -32,7 +49,8 @@ data class PendingCommand(
     val commandType: String,
     val reason: String,
     val target: String,
-    val durationMinutes: Int
+    val durationMinutes: Int,
+    val url: String = ""
 )
 
 data class SyncedPolicyResult(
@@ -159,7 +177,8 @@ object BackendMapper {
                     commandType = item.optString("commandType", "").uppercase(Locale.US),
                     reason = payload.optString("reason", payload.optString("message", "Locked by fleet controller")),
                     target = payload.optString("target", payload.optString("targetValue", "")),
-                    durationMinutes = payload.optInt("durationMinutes", 25).coerceIn(1, 240)
+                    durationMinutes = payload.optInt("durationMinutes", 25).coerceIn(1, 240),
+                    url = payload.optString("url", "")
                 )
             )
         }
@@ -174,15 +193,177 @@ object FocusBackendClient {
 
     private const val CONNECT_TIMEOUT_MS = 3500
     private const val READ_TIMEOUT_MS = 8000
+    private const val LAN_DISCOVERY_UDP_PORT = 38491
+    private const val NOTIFICATION_CHANNEL_ID = "focusguard_remote_alerts"
+
+    @Volatile
+    private var lastDiscoveryAttemptAt = 0L
+    @Volatile
+    private var lastSyncedAppSeconds: Map<String, Int> = emptyMap()
 
     private val FALLBACK_URLS = listOf(
-        "http://192.168.1.102:3001/api/v1",
-        "http://192.168.1.102:8080/api/v1",
         "http://127.0.0.1:3001/api/v1",
-        "http://127.0.0.1:8080/api/v1",
         "http://10.0.2.2:3001/api/v1",
-        "http://10.0.2.2:8080/api/v1"
+        "http://10.0.2.2:8080/api/v1",
+        "http://127.0.0.1:8080/api/v1"
     )
+
+    private fun checkHealth(baseUrl: String, timeoutMs: Int = 550): Boolean {
+        val clean = normalizeBaseUrl(baseUrl).trimEnd('/')
+        val rootHealth = clean.removeSuffix("/api/v1") + "/health"
+        for (url in listOf("$clean/health", rootHealth)) {
+            val ok = runCatching {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                }
+                try {
+                    conn.responseCode in 200..299
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    /**
+     * Automatically finds the FocusGuard Mac backend on the same Wi-Fi/LAN or USB/emulator bridge
+     * without requiring the user to copy/paste any Server URL or IP address.
+     */
+    fun discoverBackendUrl(context: Context, skipStoredUrl: Boolean = false): String? {
+        // 1. Check stored URL first unless explicitly recovering from connection loss
+        if (!skipStoredUrl) {
+            val stored = FocusPrefs.backendUrl(context).trim()
+            if (stored.isNotBlank() && checkHealth(stored, 700)) {
+                return normalizeBaseUrl(stored)
+            }
+        }
+
+        // 2. UDP broadcast / directed subnet broadcast on port 38491
+        val udpCandidates = LinkedHashSet<String>()
+        runCatching {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                socket.soTimeout = 350
+                val probeBytes = "FOCUSGUARD_DISCOVER".toByteArray(Charsets.UTF_8)
+                val destAddrs = LinkedHashSet<InetAddress>()
+                runCatching { destAddrs.add(InetAddress.getByName("255.255.255.255")) }
+                runCatching { destAddrs.add(InetAddress.getByName("10.0.2.2")) }
+                runCatching { destAddrs.add(InetAddress.getByName("127.0.0.1")) }
+                val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+                for (iface in ifaces) {
+                    if (!iface.isUp || iface.isLoopback) continue
+                    for (ia in iface.interfaceAddresses) {
+                        ia.broadcast?.let { destAddrs.add(it) }
+                    }
+                }
+                for (addr in destAddrs) {
+                    runCatching {
+                        socket.send(DatagramPacket(probeBytes, probeBytes.size, addr, LAN_DISCOVERY_UDP_PORT))
+                    }
+                }
+                val deadline = System.currentTimeMillis() + 750L
+                val buf = ByteArray(1536)
+                while (System.currentTimeMillis() < deadline) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    try {
+                        socket.receive(pkt)
+                        val body = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                        val obj = JSONObject(body)
+                        if (obj.optString("service") == "focusguard") {
+                            val arr = obj.optJSONArray("urls")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val u = arr.optString(i, "")
+                                    if (u.isNotBlank()) udpCandidates.add(normalizeBaseUrl(u))
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+        }
+        for (u in udpCandidates) {
+            if (checkHealth(u, 600)) {
+                FocusPrefs.setBackendUrl(context, u)
+                return u
+            }
+        }
+
+        // 3. Fast fallback check for USB ADB & Emulator bridge
+        for (u in FALLBACK_URLS) {
+            if (checkHealth(u, 450)) {
+                val clean = normalizeBaseUrl(u)
+                FocusPrefs.setBackendUrl(context, clean)
+                return clean
+            }
+        }
+
+        // 4. Parallel /24 Wi-Fi LAN scan in case the router suppresses UDP broadcast packets
+        val scanTargets = ArrayList<String>(300)
+        val ownIps = HashSet<String>()
+        val prefixes = LinkedHashSet<String>()
+        runCatching {
+            for (iface in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ia in iface.interfaceAddresses) {
+                    val v4 = ia.address as? Inet4Address ?: continue
+                    val ip = v4.hostAddress ?: continue
+                    if (ip.startsWith("127.") || ip.startsWith("169.254.")) continue
+                    ownIps.add(ip)
+                    val dot = ip.lastIndexOf('.')
+                    if (dot > 0) prefixes.add(ip.substring(0, dot))
+                }
+            }
+        }
+        for (prefix in prefixes) {
+            for (lastOctet in listOf(1, 2, 100, 101, 102, 103, 104, 105, 114)) {
+                val host = "$prefix.$lastOctet"
+                if (host !in ownIps) scanTargets.add("http://$host:3001/api/v1")
+            }
+            for (hostOctet in 1..254) {
+                val host = "$prefix.$hostOctet"
+                if (host !in ownIps) {
+                    val u = "http://$host:3001/api/v1"
+                    if (u !in scanTargets) scanTargets.add(u)
+                }
+            }
+        }
+
+        if (scanTargets.isNotEmpty()) {
+            val found = AtomicReference<String?>(null)
+            val pool = Executors.newFixedThreadPool(40)
+            try {
+                for (candidate in scanTargets) {
+                    pool.submit {
+                        if (found.get() == null && checkHealth(candidate, 400)) {
+                            found.compareAndSet(null, candidate)
+                        }
+                    }
+                }
+                pool.shutdown()
+                val waitEnd = System.currentTimeMillis() + 3200L
+                while (!pool.isTerminated && found.get() == null && System.currentTimeMillis() < waitEnd) {
+                    Thread.sleep(60L)
+                }
+                if (!pool.isTerminated) pool.shutdownNow()
+                pool.awaitTermination(200, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                pool.shutdownNow()
+            }
+            found.get()?.let { hit ->
+                FocusPrefs.setBackendUrl(context, hit)
+                return hit
+            }
+        }
+
+        return null
+    }
 
     fun normalizeBaseUrl(rawUrl: String): String {
         var trimmed = rawUrl.trim()
@@ -264,7 +445,6 @@ object FocusBackendClient {
 
     suspend fun pairWithCode(context: Context, rawUrl: String, pairingCode: String, deviceName: String): PairOutcome =
         withContext(Dispatchers.IO) {
-            val primaryBase = normalizeBaseUrl(rawUrl)
             val cleanCode = normalizePairingCode(pairingCode)
             if (cleanCode.isBlank()) {
                 return@withContext PairOutcome(ok = false, message = "Enter a pairing code from the Web Dashboard.")
@@ -278,16 +458,22 @@ object FocusBackendClient {
                 .put("deviceName", cleanDeviceName)
                 .put("platform", "ANDROID")
                 .put("clientType", "ANDROID_APP")
-                .put("appVersion", "1.1")
+                .put("appVersion", "1.2")
                 .put("keyAlgorithm", "Ed25519")
                 .put("publicKey", "ed25519-android-${cleanDeviceName.hashCode()}")
 
-            val candidates = (listOf(primaryBase) + FALLBACK_URLS).distinct()
-            var activeBase = primaryBase
+            val orderedCandidates = LinkedHashSet<String>()
+            if (rawUrl.isNotBlank()) {
+                orderedCandidates.add(normalizeBaseUrl(rawUrl))
+            }
+            discoverBackendUrl(context)?.let { orderedCandidates.add(it) }
+            orderedCandidates.addAll(FALLBACK_URLS)
+
+            var activeBase = orderedCandidates.firstOrNull() ?: FocusPrefs.DEFAULT_BACKEND_URL
             var resp: HttpResp? = null
             var lastNetworkError: String? = null
 
-            for (candidate in candidates) {
+            for (candidate in orderedCandidates) {
                 try {
                     resp = request("POST", "$candidate/pairing/request", payload.toString())
                     activeBase = candidate
@@ -300,7 +486,7 @@ object FocusBackendClient {
             if (resp == null) {
                 return@withContext PairOutcome(
                     ok = false,
-                    message = "Cannot reach FocusGuard server. Check Wi-Fi & Backend URL ($primaryBase). Last error: ${lastNetworkError ?: "network error"}"
+                    message = "Cannot find FocusGuard server on your Wi-Fi network. Make sure your Mac server is running and phone & Mac are on the same Wi-Fi (${lastNetworkError ?: "no reply"})."
                 )
             }
 
@@ -402,10 +588,64 @@ object FocusBackendClient {
         }.getOrDefault(cachedInstalledApps)
     }
 
+    private fun showRemoteNotification(context: Context, title: String, message: String) {
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(context, "$title: $message", Toast.LENGTH_LONG).show()
+        }
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    "FocusGuard Controller Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+                nm.createNotificationChannel(ch)
+            }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, NOTIFICATION_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+            val notif = builder
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setAutoCancel(true)
+                .build()
+            nm.notify((System.currentTimeMillis() % 100_000L).toInt(), notif)
+        }
+    }
+
+    private fun openRemoteUrl(context: Context, rawUrl: String) {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return
+        val fullUrl = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    private fun resolveTargetPackages(context: Context, target: String): Set<String> {
+        val mapped = BackendMapper.mapTargetToPackages("APP", target).toMutableSet()
+        val lower = target.trim().lowercase(Locale.US)
+        if (lower.isNotBlank()) {
+            for ((label, pkg) in getInstalledAppsList(context)) {
+                if (pkg.equals(lower, ignoreCase = true) || label.lowercase(Locale.US).contains(lower)) {
+                    mapped.add(pkg)
+                }
+            }
+        }
+        return mapped
+    }
+
     private fun buildHealthMetadata(context: Context): JSONObject {
         val fgPkg = FocusPrefs.lastForegroundPackage(context)
         val fgLabel = FocusPrefs.lastForegroundLabel(context)
         val effectiveBlocked = FocusPrefs.effectiveBlockedApps(context)
+        val usageMap = FocusPrefs.todayAppUsageSeconds(context)
         val blockedArr = JSONArray().apply { effectiveBlocked.sorted().forEach { put(it) } }
         val installed = getInstalledAppsList(context)
         val appsArr = JSONArray()
@@ -413,16 +653,20 @@ object FocusBackendClient {
             .sortedWith(
                 compareByDescending<Pair<String, String>> { it.second == fgPkg }
                     .thenByDescending { it.second in effectiveBlocked }
+                    .thenByDescending { usageMap[it.second] ?: 0 }
                     .thenBy { it.first.lowercase(Locale.US) }
             )
             .take(120)
             .forEach { (label, pkg) ->
+                val secs = usageMap[pkg] ?: 0
                 appsArr.put(
                     JSONObject()
                         .put("label", label)
                         .put("pkg", pkg)
                         .put("blocked", pkg in effectiveBlocked)
                         .put("foreground", pkg == fgPkg)
+                        .put("usedSeconds", secs)
+                        .put("usedMinutes", secs / 60)
                 )
             }
         val activeTarget = fgLabel.ifBlank { fgPkg }.ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
@@ -431,12 +675,13 @@ object FocusBackendClient {
             .put("foregroundPackage", fgPkg)
             .put("foregroundLabel", fgLabel)
             .put("accessibilityOn", FocusPrefs.isServiceEnabled(context))
+            .put("remoteLocked", FocusPrefs.isRemoteLocked(context))
             .put("blockedApps", blockedArr)
             .put("installedApps", appsArr)
     }
 
     suspend fun syncAll(context: Context): SyncOutcome = withContext(Dispatchers.IO) {
-        val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
+        var base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
         val deviceId = FocusPrefs.deviceId(context)
         val token = FocusPrefs.deviceToken(context)
         if (deviceId.isBlank() || token.isBlank()) {
@@ -454,17 +699,25 @@ object FocusBackendClient {
         val topApp = FocusPrefs.lastForegroundLabel(context)
             .ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
 
-        // 1. Heartbeat (includes live foreground app & installed apps inventory)
+        // 1. Heartbeat (auto-recovers backend IP on Wi-Fi changes without unpairing)
         val hbPayload = JSONObject()
-            .put("appVersion", "1.1")
+            .put("appVersion", "1.2")
             .put("policyVersion", FocusPrefs.policyVersion(context))
             .put("protectionState", stateLabel)
             .put("healthMetadata", buildHealthMetadata(context))
             .put("timestamp", isoNow())
-        val hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
+        var hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
+        if (hbResp == null && now - lastDiscoveryAttemptAt > 10_000L) {
+            lastDiscoveryAttemptAt = now
+            val rediscovered = discoverBackendUrl(context, skipStoredUrl = true)
+            if (rediscovered != null && rediscovered != base) {
+                base = rediscovered
+                hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
+            }
+        }
         if (hbResp == null || hbResp.code !in 200..299) {
             val code = hbResp?.code ?: 0
-            return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Backend unreachable ($code)")
+            return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Reconnecting to Wi-Fi server ($code)…")
         }
 
         // 2. Policy Sync
@@ -492,12 +745,14 @@ object FocusBackendClient {
                 when (cmd.commandType) {
                     "LOCKDOWN_DEVICE", "LOCK_DEVICE" -> {
                         FocusPrefs.setRemoteLocked(context, true, cmd.reason)
+                        showRemoteNotification(context, "FocusGuard Lockdown", cmd.reason.ifBlank { "Device locked by controller" })
                     }
                     "UNLOCK_DEVICE", "LIFT_LOCKDOWN" -> {
                         FocusPrefs.setRemoteLocked(context, false, "")
+                        showRemoteNotification(context, "FocusGuard Unlocked", "Remote lockdown lifted")
                     }
-                    "STOP_APP" -> {
-                        val mapped = BackendMapper.mapTargetToPackages("APP", cmd.target)
+                    "STOP_APP", "BLOCK_APP" -> {
+                        val mapped = resolveTargetPackages(context, cmd.target)
                         if (mapped.isNotEmpty()) {
                             FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) + mapped)
                         }
@@ -505,15 +760,29 @@ object FocusBackendClient {
                             FocusPrefs.setAlwaysOn(context, true)
                         }
                     }
-                    "RESUME_APP" -> {
-                        val mapped = BackendMapper.mapTargetToPackages("APP", cmd.target)
+                    "RESUME_APP", "UNBLOCK_APP" -> {
+                        val mapped = resolveTargetPackages(context, cmd.target)
                         if (mapped.isNotEmpty()) {
                             FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) - mapped)
                             FocusPrefs.setBlockedApps(context, FocusPrefs.blockedApps(context) - mapped)
                         }
                     }
-                    "START_FOCUS" -> {
+                    "START_FOCUS", "REMOTE_FOCUS_START" -> {
                         FocusPrefs.startSession(context, cmd.durationMinutes)
+                        showRemoteNotification(context, "Focus Session Started", "${cmd.durationMinutes}m focus started by controller")
+                    }
+                    "SEND_MESSAGE", "NUDGE", "NOTIFY" -> {
+                        val msg = cmd.reason.ifBlank { "Stay focused!" }
+                        FocusPrefs.setLastNudge(context, msg)
+                        showRemoteNotification(context, "FocusGuard Message", msg)
+                    }
+                    "OPEN_URL" -> {
+                        val targetUrl = cmd.url.ifBlank { cmd.target }
+                        if (targetUrl.isNotBlank()) {
+                            FocusPrefs.setLastNudge(context, "Study Link: $targetUrl")
+                            openRemoteUrl(context, targetUrl)
+                            showRemoteNotification(context, "Open Study Link", targetUrl)
+                        }
                     }
                 }
                 val ackPayload = JSONObject().put("status", "SUCCEEDED").put("details", "Applied by Android AccessibilityEngine")
@@ -522,24 +791,46 @@ object FocusBackendClient {
             }
         }
 
-        // 4. Usage Delta Sync
-        val today = FocusPrefs.summary(context, now)
+        // 4. Per-App Usage Delta Sync
+        val usageMap = FocusPrefs.todayAppUsageSeconds(context)
         val seq = FocusPrefs.nextSyncSequence(context)
         val deltas = JSONArray()
-        if (today.focusToday > 0 || today.blocksToday > 0) {
-            deltas.put(
-                JSONObject()
-                    .put("id", "android_${deviceId.take(8)}_${todayDate()}_$seq")
-                    .put("targetValue", topApp.ifBlank { "android.focus.session" })
-                    .put("durationSeconds", today.focusToday * 60)
-                    .put("date", todayDate())
-            )
+        val prevSnapshot = lastSyncedAppSeconds
+        val updatedSnapshot = prevSnapshot.toMutableMap()
+        for ((pkg, totalSec) in usageMap) {
+            val prev = prevSnapshot[pkg] ?: 0
+            val delta = totalSec - prev
+            if (delta > 0) {
+                deltas.put(
+                    JSONObject()
+                        .put("id", "android_${deviceId.take(8)}_${todayDate()}_${pkg}_$seq")
+                        .put("targetValue", pkg)
+                        .put("durationSeconds", delta)
+                        .put("date", todayDate())
+                )
+                updatedSnapshot[pkg] = totalSec
+            }
+        }
+        if (deltas.length() == 0) {
+            val today = FocusPrefs.summary(context, now)
+            if (today.focusToday > 0 || today.blocksToday > 0) {
+                deltas.put(
+                    JSONObject()
+                        .put("id", "android_${deviceId.take(8)}_${todayDate()}_$seq")
+                        .put("targetValue", topApp.ifBlank { "android.focus.session" })
+                        .put("durationSeconds", today.focusToday * 60)
+                        .put("date", todayDate())
+                )
+            }
         }
         val usagePayload = JSONObject()
             .put("deviceId", deviceId)
             .put("syncSequence", seq)
             .put("usageDeltas", deltas)
-        runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token) }
+        val usageResp = runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token) }.getOrNull()
+        if (usageResp != null && usageResp.code in 200..299) {
+            lastSyncedAppSeconds = updatedSnapshot
+        }
 
         FocusPrefs.setLastSyncAt(context, System.currentTimeMillis())
         SyncOutcome(

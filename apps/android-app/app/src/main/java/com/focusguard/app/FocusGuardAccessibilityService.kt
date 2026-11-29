@@ -34,6 +34,8 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     private var overlayPackage: String? = null
     private var overlayShownAt = 0L
     private var lastPackage: String? = null
+    private var lastTrackedPkg: String? = null
+    private var lastTrackedAt: Long = 0L
 
     private var iconView: ImageView? = null
     private var messageView: TextView? = null
@@ -65,8 +67,10 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     /** Polls backend while AccessibilityService runs so remote blocks/unblocks apply even mid-app. */
     private val periodicSync = object : Runnable {
         override fun run() {
-            maybeBackgroundSync(System.currentTimeMillis())
-            handler.postDelayed(this, 6_000L)
+            val now = System.currentTimeMillis()
+            flushForegroundUsage(now)
+            maybeBackgroundSync(now)
+            handler.postDelayed(this, 5_000L)
         }
     }
 
@@ -97,10 +101,27 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         // must not make the overlay disappear (or appear).
         if (isTransient(pkg)) return
 
+        flushForegroundUsage(now)
+        lastTrackedPkg = pkg
+        lastTrackedAt = now
         lastPackage = pkg
         FocusPrefs.setLastForegroundApp(this, pkg, appLabel(pkg))
         evaluate(pkg, now)
         maybeBackgroundSync(now)
+    }
+
+    private fun flushForegroundUsage(now: Long) {
+        val prev = lastTrackedPkg
+        val started = lastTrackedAt
+        if (!prev.isNullOrBlank() && started > 0L && prev != packageName) {
+            val deltaSec = ((now - started) / 1000L).toInt().coerceIn(0, 30)
+            if (deltaSec > 0) {
+                FocusPrefs.incrementAppUsageSeconds(this, prev, deltaSec)
+                lastTrackedAt = now
+            }
+        } else {
+            lastTrackedAt = now
+        }
     }
 
     private fun maybeBackgroundSync(now: Long) {
@@ -138,7 +159,8 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         packageName = pkg,
         blockedApps = FocusPrefs.effectiveBlockedApps(this),
         protectSettings = FocusPrefs.protectSettings(this) || FocusPrefs.isRemoteLocked(this),
-        ownPackage = packageName
+        ownPackage = packageName,
+        remoteLocked = FocusPrefs.isRemoteLocked(this)
     )
 
     private fun isTransient(pkg: String): Boolean =

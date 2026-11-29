@@ -423,9 +423,9 @@
             </div>
           </div>
 
-          <!-- Quick Launch & Instant App Block Bar -->
+          <!-- Quick Launch / Remote Device Action Bar & Instant App Block Bar -->
           <div class="quick-app-toolbar">
-            <div class="quick-app-group">
+            <div class="quick-app-group" id="host-quick-launch-group">
               <span class="form-label">Launch Productive App or Study URL:</span>
               <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
                 <button class="btn btn-sm btn-outline" onclick="window.launchHostApp('Notes')">📝 Notes</button>
@@ -438,6 +438,7 @@
                   GitHub</button>
               </div>
             </div>
+            <div class="quick-app-group" id="paired-device-control-group" style="display: none;"></div>
             <div class="quick-app-group">
               <span class="form-label">Block Any Application by Name (Auto-Shields on Open):</span>
               <div style="display: flex; gap: 8px; margin-top: 6px;">
@@ -669,8 +670,8 @@
       </div>
       <div class="modal-body">
         <p class="modal-desc">
-          Enter this one-time 6-character code in the FocusGuard Browser Extension, Mobile/Desktop Agent, or Companion
-          Portal to link and control that device:
+          Just enter this 6-character code in the FocusGuard Android App, Browser Extension, or Companion Portal on the
+          <strong>same Wi-Fi</strong> — server address is auto-detected (no URL copy/paste needed):
         </p>
 
         <div class="pairing-grid-layout">
@@ -680,12 +681,12 @@
             <span class="pairing-code-timer" id="modal-pairing-timer">Generating secure session...</span>
             <div style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap;">
               <button class="btn btn-xs btn-secondary" onclick="window.copyPairingCode()">📋 Copy Code</button>
-              <button class="btn btn-xs btn-secondary" onclick="window.copyLanUrl()">🌐 Copy Server URL</button>
               <button class="btn btn-xs btn-primary" onclick="window.openCompanionWithCurrentCode()">🚀 Open Companion
                 With Code</button>
             </div>
             <div style="margin-top: 8px; font-size: 11px; color: var(--text-secondary);">
-              Android API URL: <code id="modal-lan-url" style="color: var(--accent-cyan);">Detecting LAN IP...</code>
+              Auto Wi-Fi Discovery Active • Manual Fallback: <code id="modal-lan-url" style="color: var(--accent-cyan);">Detecting LAN IP...</code>
+              <button class="btn btn-xs btn-secondary" style="margin-left: 6px; padding: 2px 6px;" onclick="window.copyLanUrl()">Copy URL</button>
             </div>
           </div>
           <div class="qr-box" id="modal-qr-box" title="Scan on Phone/Tablet on same Wi-Fi"></div>

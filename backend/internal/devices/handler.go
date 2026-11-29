@@ -216,12 +216,12 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	now := time.Now().UTC()
-	var currentStatus, ownerUserIDStr string
+	var currentStatus, ownerUserIDStr, existingMetaJSON string
 	var policyVersion int
 
 	if h.db != nil {
-		q := `SELECT user_id, status, policy_version FROM devices WHERE id = $1`
-		err := h.db.QueryRowContext(r.Context(), q, deviceIDStr).Scan(&ownerUserIDStr, &currentStatus, &policyVersion)
+		q := `SELECT user_id, status, policy_version, COALESCE(health_metadata, '{}') FROM devices WHERE id = $1`
+		err := h.db.QueryRowContext(r.Context(), q, deviceIDStr).Scan(&ownerUserIDStr, &currentStatus, &policyVersion, &existingMetaJSON)
 		if err == sql.ErrNoRows {
 			apierror.Write(w, http.StatusNotFound, apierror.CodeDeviceNotFound, "Device not found", reqID)
 			return
@@ -235,16 +235,21 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Update heartbeat & full healthMetadata JSON in DB
+		// Merge heartbeat & full healthMetadata JSON in DB so partial heartbeats preserve installedApps
+		mergedMeta := make(map[string]interface{})
+		_ = json.Unmarshal([]byte(existingMetaJSON), &mergedMeta)
 		activeTarget := ""
-		metaBytes := []byte("{}")
 		if req.HealthMetadata != nil {
+			for k, v := range req.HealthMetadata {
+				mergedMeta[k] = v
+			}
 			if at, ok := req.HealthMetadata["activeTarget"].(string); ok {
 				activeTarget = at
 			}
-			if b, err := json.Marshal(req.HealthMetadata); err == nil {
-				metaBytes = b
-			}
+		}
+		metaBytes := []byte("{}")
+		if b, err := json.Marshal(mergedMeta); err == nil {
+			metaBytes = b
 		}
 		updateQ := `UPDATE devices SET last_seen_at = $1, status = 'ACTIVE', active_target = COALESCE(NULLIF($2, ''), active_target), health_metadata = $3 WHERE id = $4`
 		_, _ = h.db.ExecContext(r.Context(), updateQ, now, activeTarget, string(metaBytes), deviceIDStr)
@@ -256,7 +261,7 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 					Payload: map[string]interface{}{
 						"deviceId":       deviceIDStr,
 						"activeTarget":   activeTarget,
-						"healthMetadata": req.HealthMetadata,
+						"healthMetadata": mergedMeta,
 						"timestamp":      now.Unix(),
 					},
 				})
@@ -492,19 +497,20 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Ensure any explicit active foreground app or blocked/assigned target appears even if not yet in installedApps
-	if fgPkg != "" && !seen[normalizeAppTargetKey(fgPkg)] {
-		k := normalizeAppTargetKey(fgPkg)
+	effectiveFg := ifEmpty(fgPkg, activeTarget)
+	if effectiveFg != "" && !seen[normalizeAppTargetKey(effectiveFg)] {
+		k := normalizeAppTargetKey(effectiveFg)
 		seen[k] = true
 		pol := polByKey[k]
 		items = append(items, DeviceAppItem{
-			Name:         ifEmpty(fgLabel, fgPkg),
-			Target:       fgPkg,
+			Name:         ifEmpty(fgLabel, effectiveFg),
+			Target:       effectiveFg,
 			TargetType:   "APP",
 			Category:     "Active Foreground App",
 			UsedSeconds:  usageByKey[k],
 			UsedMinutes:  usageByKey[k] / 60,
 			IsForeground: true,
-			IsBlocked:    localBlocked[k] || pol.id != "",
+			IsBlocked:    localBlocked[k] || (pol.id != "" && strings.ToUpper(pol.mode) != "ALLOW"),
 			PolicyID:     pol.id,
 			PolicyName:   pol.name,
 			LimitSeconds: pol.limitSec,

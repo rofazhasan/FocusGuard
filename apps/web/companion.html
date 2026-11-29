@@ -238,20 +238,26 @@
     }
 
     async function applyCommand(cmdType, payload, commandId) {
-      if (cmdType === "LOCKDOWN_DEVICE" || cmdType === "STOP_APP") {
+      if (cmdType === "LOCKDOWN_DEVICE" || cmdType === "LOCK_DEVICE" || cmdType === "STOP_APP") {
         document.getElementById("lockdown-reason").textContent = payload.reason || payload.message || "Remote controller initiated lockdown.";
         document.getElementById("lockdown-overlay").style.display = "flex";
         document.getElementById("paired-prot-state").textContent = "LOCKED";
         document.getElementById("paired-prot-state").style.color = "#f87171";
-      } else if (cmdType === "UNLOCK_DEVICE" || cmdType === "RESUME_APP") {
+      } else if (cmdType === "UNLOCK_DEVICE" || cmdType === "LIFT_LOCKDOWN" || cmdType === "RESUME_APP") {
         document.getElementById("lockdown-overlay").style.display = "none";
         document.getElementById("paired-prot-state").textContent = "PROTECTED";
         document.getElementById("paired-prot-state").style.color = "var(--accent-emerald)";
-      } else if (cmdType === "NUDGE" || payload.message) {
-        document.getElementById("nudge-text").textContent = payload.message || payload.reason || "Stay focused!";
+      } else if (cmdType === "REMOTE_FOCUS_START" || cmdType === "START_FOCUS") {
+        const mins = payload.durationMinutes || 30;
+        document.getElementById("nudge-text").textContent = `Remote ${mins}m Focus Session started by controller!`;
         document.getElementById("nudge-banner").style.display = "block";
       } else if (cmdType === "OPEN_URL" && payload.url) {
+        document.getElementById("nudge-text").innerHTML = `Controller pushed link: <a href="${payload.url}" target="_blank" rel="noopener" style="color:#38bdf8">${payload.url}</a>`;
+        document.getElementById("nudge-banner").style.display = "block";
         window.open(payload.url, "_blank", "noopener");
+      } else if (cmdType === "NUDGE" || cmdType === "SEND_MESSAGE" || cmdType === "NOTIFY" || payload.message) {
+        document.getElementById("nudge-text").textContent = payload.message || payload.reason || "Stay focused!";
+        document.getElementById("nudge-banner").style.display = "block";
       }
       if (commandId) {
         await fetch(`${API_BASE}/commands/${commandId}/ack`, {
