@@ -272,8 +272,8 @@ FocusGuard separates \textit{control-plane policy governance} from \textit{data-
 +------------------+        +---------------------+        +------------------+
 \end{lstlisting}
 
-\section{Single-Origin Reverse Proxy and LAN Mobility}
-A key production upgrade in v3.0 is the zero-dependency HTTP and TCP WebSocket Upgrade reverse proxy in \texttt{apps/web/server.js}. All browser requests to \texttt{/api/v1/*} and \texttt{/ws} on port \texttt{3001} are tunneled to \texttt{127.0.0.1:8080} (or \texttt{backend:8080} under Docker Compose). This eliminates CORS preflight overhead, enforces strict path-traversal containment (\texttt{path.resolve} prefix checks), injects OWASP headers (\texttt{X-Content-Type-Options: nosniff}, \texttt{X-Frame-Options: SAMEORIGIN}, \texttt{Referrer-Policy}), and allows external phones and laptops on Wi-Fi LAN to pair via \texttt{http://<LAN-IP>:3001/companion.html} without hardcoded \texttt{localhost} failures.
+\section{Single-Origin Reverse Proxy, LAN Primary Discovery, and Cross-Network Fallback}
+A key production upgrade in v3.0 is the zero-dependency HTTP and TCP WebSocket Upgrade reverse proxy in \texttt{apps/web/server.js}. All requests to \texttt{/api/v1/*} and \texttt{/ws} on port \texttt{3001} proxy cleanly to \texttt{127.0.0.1:8080}, eliminating CORS preflight overhead and enforcing path-traversal containment and OWASP headers. On local networks, FocusGuard prioritizes \textbf{Same-WiFi LAN} via UDP broadcast discovery (\texttt{:38491}) and \texttt{/api/lan-info} as the low-latency primary link. For scenarios where a smartphone leaves home Wi-Fi onto \textbf{cellular data or another Wi-Fi}, \texttt{/api/network/remote} exposes an optional HTTPS/WSS secondary relay endpoint (\texttt{FG\_REMOTE\_URL} or built-in tunnel): Android clients automatically fail over to \texttt{wss://} remote control when unreachable on LAN and promote back to \texttt{LAN\_PRIMARY} immediately upon returning to Wi-Fi.
 
 \section{Relational Database Schema and Cryptographic Protocol}
 The persistence layer (\texttt{backend/pkg/database/db.go}) automatically provisions 15 normalized relational tables across both PostgreSQL 16 and pure-Go embedded SQLite (\texttt{PRAGMA journal\_mode=WAL; busy\_timeout=5000;}) as summarized in Table~\ref{tab:db_schema}. Security is enforced through three cryptographic primitives:
@@ -341,14 +341,14 @@ where $P_{\text{focus}} = \min(40, \lfloor \frac{M_{\text{focus}}}{60} \times 40
 \section{Web Command Center v3.0 and Fleet Focus Lockdown}
 \textit{Primary Owner: Roll \texttt{2203036} (Frontend UI/UX, Web Proxy \& Backend API)}
 
-Figure~\ref{fig:web_overview_lockdown} presents real captures of the production \textbf{Web Command Center} running at \texttt{http://localhost:3001}. It implements an 8-point spatial grid, \texttt{Cmd+K} quick palette, dark/light theme engine, \texttt{Argon2id} account switcher, Smart Policy Insights, and live WebSocket telemetry. Starting a focus session (\texttt{POST /api/v1/focus/start}) broadcasts \texttt{FOCUS\_STARTED} fleet-wide, transitioning all clients into crimson \textbf{Active Lockdown} using timestamp-derived remaining duration ($\texttt{endsAt} - \texttt{Date.now()}$) immune to tab sleep drift.
+Figure~\ref{fig:web_overview_lockdown} presents real captures of the updated production \textbf{Web Command Center} running at \texttt{http://localhost:3001}. It implements per-device \textbf{Screen-On Time \& Top App Breakdown} cards bounded physically by daily elapsed seconds, real macOS \texttt{.icns} and Android app logos rendered cleanly in cards, category filter chips (\textit{Social, Video, Games, Messaging, Browser, Productivity, System}), a 1-click \texttt{Reset Stats} clean-slate action (\texttt{POST /api/v1/system/reset}), and live WebSocket \texttt{SYNC\_NOW} push updates. Starting a focus session broadcasts \texttt{FOCUS\_STARTED} fleet-wide into timestamp-accurate \textbf{Active Lockdown}.
 
 \begin{figure}[htbp]
   \centering
   \begin{subfigure}[b]{0.49\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/fig01_dashboard_overview.png}
-    \caption{Live Analytics Overview (\texttt{4/6 Nodes Active})}
+    \caption{Device Screen-On Time \& Analytics (\texttt{4/4 Nodes})}
     \label{fig:dashboard_overview}
   \end{subfigure}
   \hfill
@@ -358,7 +358,7 @@ Figure~\ref{fig:web_overview_lockdown} presents real captures of the production 
     \caption{Active Deep Work Lockdown (\texttt{44:59} remaining)}
     \label{fig:active_lockdown}
   \end{subfigure}
-  \caption[Web Command Center v3.0 Overview and Active Focus Lockdown]{Real screenshots of the live FocusGuard Web Command Center (\texttt{http://localhost:3001}): (a) Fleet Health, Deep Work presets, KPI cards, and Smart Policy Insights; (b) active fleet-wide lockdown triggering priority-200 browser DNR shields.}
+  \caption[Web Command Center v3.0 Overview and Active Focus Lockdown]{Updated live FocusGuard Web Command Center screenshots (\texttt{http://localhost:3001}): (a) per-device Screen-On Time cards with app logos alongside bounded domain usage; (b) active fleet-wide lockdown triggering priority-200 browser DNR shields.}
   \label{fig:web_overview_lockdown}
 \end{figure}
 
@@ -367,8 +367,8 @@ Figure~\ref{fig:web_overview_lockdown} presents real captures of the production 
 
 FocusGuard directly governs both local workstation applications and remote enrolled devices:
 \begin{itemize}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
-  \item \textbf{Host Desktop App Controller (Figure~\ref{fig:app_controller})}: \texttt{backend/internal/appcontrol/handler.go} discovers visible host processes (\texttt{WhatsApp}, \texttt{Goodnotes}, \texttt{Discord}, \texttt{Finder}, \texttt{Chrome}), tracks foreground usage, and exposes \texttt{HIDE\_APP}, \texttt{QUIT\_APP}, \texttt{LAUNCH\_APP}, \texttt{MUTE\_AUDIO}, and 24/7 native shielding. An immutable server-side denylist (\texttt{protectedHostApps}) returns \texttt{HTTP 403 Forbidden} on core OS/IDE processes (\texttt{Finder}, \texttt{Terminal}, \texttt{VS Code}, \texttt{Cursor}, \texttt{Xcode}) so a controller can never brick the host.
-  \item \textbf{Remote Fleet Console (Figure~\ref{fig:fleet_control})}: Displays every enrolled node across Android, Windows 11, macOS, and Chrome Extension with live \texttt{Active Now} foreground telemetry, 1-click \texttt{Lockdown}\allowbreak/\texttt{Unlock}\allowbreak/\texttt{Nudge}\allowbreak/\texttt{URL}\allowbreak/\texttt{Revoke} controls, and live command acknowledgements (\texttt{DISPATCHED $\to$ SUCCEEDED}).
+  \item \textbf{App Controller with Real Logos \& Auto-Categories (Figure~\ref{fig:app_controller})}: Discovers visible macOS host apps (extracting real \texttt{.icns} PNG icons via \texttt{sips}) and paired Android device apps (uploaded incrementally as 36$\times$36 PNG URIs), tagging each app by category and highlighting core system apps behind a Dual-Authorization prompt before locking.
+  \item \textbf{Remote Fleet Console (Figure~\ref{fig:fleet_control})}: Displays enrolled Android, macOS, and Browser nodes with live \texttt{WIFI PRIMARY} / \texttt{CELLULAR / REMOTE} connection indicators, per-device Screen-On totals, system-lock authorization status, \texttt{Sync} (\texttt{SYNC\_NOW}), \texttt{Lockdown}, \texttt{Unlock}, and timed/indefinite controls.
 \end{itemize}
 
 \begin{figure}[htbp]
@@ -376,28 +376,28 @@ FocusGuard directly governs both local workstation applications and remote enrol
   \begin{subfigure}[b]{0.49\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/fig03_app_controller.png}
-    \caption{Module 2: Host Desktop App Controller (\texttt{Finder [CORE PROTECTED]})}
+    \caption{Module 2: Paired App Logos, Categories \& Timed Shields}
     \label{fig:app_controller}
   \end{subfigure}
   \hfill
   \begin{subfigure}[b]{0.49\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/fig04_fleet_remote_control.png}
-    \caption{Module 3: Multi-Platform Remote Fleet Control Console}
+    \caption{Module 3: Fleet Control with Wi-Fi Primary \& Screen-On}
     \label{fig:fleet_control}
   \end{subfigure}
-  \caption[Host Desktop App Controller and Remote Fleet Control Console]{Real screenshots of FocusGuard's ``Control Others'' modules: (a) local process discovery with immutable \texttt{403} core-process guardrails; (b) cross-platform remote fleet console with live foreground tracking and remote lockdown dispatch.}
+  \caption[Host Desktop App Controller and Remote Fleet Control Console]{Updated ``Control Others'' screenshots: (a) paired Android app controller showing PNG logos, category filter chips, active timers, and \texttt{SYSTEM} guard badges; (b) cross-platform fleet console showing Wi-Fi Primary status and device Screen-On metrics.}
   \label{fig:control_modules}
 \end{figure}
 
-Figure~\ref{fig:pairing_companion} demonstrates the live two-phase pairing handshake (\texttt{FG-NGTDNU}) receiving an incoming \texttt{PAIRING\_REQUEST\_RECEIVED} prompt from \texttt{Rofaz's Lab Laptop (WINDOWS)}, alongside both live states of the \textbf{Managed Companion Mobile Client} (\texttt{/companion.html}): normal \texttt{LIVE SYNC} operation with a controller banner message and full-screen \textbf{Remote Lockdown} featuring \textbf{``Ask Controller for +15 Minutes''} (\texttt{POST /api/v1/requests/extension}).
+Figure~\ref{fig:pairing_companion} demonstrates the enhanced pairing modal displaying \textbf{Primary (Same Wi-Fi)} auto-discovery (\texttt{FG-XXXXXX}) alongside the optional \textbf{Secondary Cross-Network Fallback (Mobile Data / External Wi-Fi)} HTTPS relay configurator, next to the Companion Mobile Portal views.
 
 \begin{figure}[htbp]
   \centering
   \begin{subfigure}[b]{0.46\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/fig05_pairing_qr_approval.png}
-    \caption{Cryptographic Pairing QR \& Live Approval}
+    \caption{Wi-Fi Primary + Cross-Network Fallback Pairing}
     \label{fig:pairing_modal}
   \end{subfigure}
   \hfill
@@ -450,14 +450,14 @@ Figure~\ref{fig:governance_diag} shows Modules 4, 5, and 6: multi-target policy 
 \section{Android App, Browser Extension MV3, and Windows Client}
 
 \subsection{Android Native Application (\texttt{Roll: 2203027})}
-The native Android subsystem combines the full interactive Kotlin/Jetpack Compose Material 3 client integrated into \texttt{apps/android-app} (\texttt{com.focusguard.app}) with the local TUN DNS sinkhole reference engine in \texttt{apps/android}. \texttt{MainActivity.kt}, \texttt{FocusScreen.kt}, \texttt{AppsScreen.kt}, \texttt{ScheduleScreen.kt}, \texttt{StatsScreen.kt}, and \texttt{SettingsScreen.kt} deliver configurable timed/custom focus sessions, strict non-pausable mode, weekly schedules, 7-day analytics, and an interactive backend pairing flow via \texttt{FocusBackendClient.kt}. \texttt{FocusGuardAccessibilityService.kt} monitors foreground transitions (\texttt{TYPE\_WINDOW\_STATE\_CHANGED}) and covers distracting applications with a non-dismissible \texttt{TYPE\_ACCESSIBILITY\_OVERLAY} offering direct \texttt{Ask Controller (+15m)} requests over \texttt{POST /api/v1/requests/extension}, while \texttt{apps/android}'s \texttt{FocusVpnService.kt} and \texttt{BootReceiver.kt} provide RFC 1035 \texttt{RCODE=3 (NXDOMAIN)} local TUN filtering and boot persistence. All screens below were captured directly from the compiled APK (\texttt{app-debug.apk}) running live on the Android 15 (API 35) Pixel 8 ARM64 emulator paired to the Go backend.
+The native Android subsystem (\texttt{apps/android-app}, package \texttt{com.focusguard.app}) delivers battery-optimal instruction-driven enforcement via a pure-Kotlin RFC-6455/TLS push client (\texttt{FocusPushSocket.kt}), dual-network failover (\texttt{LAN\_PRIMARY} on same Wi-Fi with automatic \texttt{REMOTE\_FALLBACK} over cellular data via \texttt{wss://}/\texttt{https://}), auto-categorized app filtering chips (\texttt{Social}, \texttt{Video}, \texttt{Games}, \texttt{Messaging}, \texttt{Browser}, \texttt{Productivity}, \texttt{System}), daily Screen-On time metering via \texttt{ACTION\_SCREEN\_ON/OFF} receivers, \textbf{Dual-Authorized System App Lock} guarding \texttt{Settings} and \texttt{PackageInstaller} unless both phone and Server authorize it, and an audited 5-minute \textbf{Special-Reason Bypass}. Updated screens below were captured live via \texttt{adb screencap} on the Android emulator paired to the local server.
 
 \begin{figure}[htbp]
   \centering
   \begin{subfigure}[b]{0.30\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/real_android_focus_session.png}
-    \caption{Active Focus Ring (\texttt{24:59})}
+    \caption{Push Live Focus \& Screen-On}
     \label{fig:android_focus}
   \end{subfigure}
   \hfill
@@ -474,7 +474,7 @@ The native Android subsystem combines the full interactive Kotlin/Jetpack Compos
     \caption{Remote Controller Lockdown}
     \label{fig:android_lock}
   \end{subfigure}
-  \caption[FocusGuard Android App (Pixel 8 API 35): Active Session, Accessibility Block Overlay, and Remote Lockdown]{Real \texttt{adb screencap} screenshots on Pixel 8 Android 15: (a) live 25\,m focus timer with Fleet Sync status and daily counters; (b) real-time \texttt{FocusGuardAccessibilityService} overlay intercepting \texttt{WebView Shell} with \texttt{Go home} and \texttt{Ask Controller (+15m)}; (c) backend-dispatched \texttt{LOCKDOWN\_DEVICE} banner.}
+  \caption[FocusGuard Android App: Push Live Session, Overlay, and Remote Lockdown]{Real \texttt{adb screencap} screenshots: (a) live paired Focus screen showing \texttt{Wi-Fi Primary (Push Live)}, Screen-On tile, and Emergency Bypass readiness; (b) \texttt{FocusGuardAccessibilityService} block overlay with extension request; (c) backend-dispatched \texttt{LOCKDOWN\_DEVICE} banner.}
   \label{fig:android_app}
 \end{figure}
 
@@ -483,14 +483,14 @@ The native Android subsystem combines the full interactive Kotlin/Jetpack Compos
   \begin{subfigure}[b]{0.235\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/real_android_settings_sync.png}
-    \caption{Fleet Pairing \& Sync}
+    \caption{Wi-Fi + Cellular Failover}
     \label{fig:android_settings}
   \end{subfigure}
   \hfill
   \begin{subfigure}[b]{0.235\textwidth}
     \centering
     \includegraphics[width=\textwidth]{figures/real_android_apps.png}
-    \caption{Fleet-Synced App Picker}
+    \caption{Categorized App Controller}
     \label{fig:android_apps}
   \end{subfigure}
   \hfill
@@ -507,7 +507,7 @@ The native Android subsystem combines the full interactive Kotlin/Jetpack Compos
     \caption{Usage \& Block Stats}
     \label{fig:android_stats}
   \end{subfigure}
-  \caption[FocusGuard Android App Management Tabs on Pixel 8 Android 15]{Real Pixel 8 emulator screenshots of Android management views: (a) live paired state (\texttt{Policy v1}, \texttt{11 synced targets}); (b) \texttt{AppsScreen} marking fleet-enforced targets; (c) recurring Study schedule window; (d) 7-day chart and blocked-app counts after live interception.}
+  \caption[Updated FocusGuard Android Management Tabs]{Real emulator screenshots of updated Android views: (a) paired Settings displaying \texttt{Same-WiFi Primary}, Cross-Network Fallback URL, and \texttt{Allow Server to Lock System Apps (Dual Auth)}; (b) \texttt{AppsScreen} with category filter chips and Server-Blocked Websites card; (c) recurring Study schedule window; (d) 7-day chart and block counts.}
   \label{fig:android_modules}
 \end{figure}
 
@@ -575,7 +575,7 @@ Shared Core Packages & \texttt{test\_all\_packages.js} & \textbf{PASS} & PSL \te
 MV3 Extension & \texttt{test\_extension.js} & \textbf{PASS} & Multi-level TLD PSL matching, 60\,s idle \texttt{SessionTracker}, collision-free \texttt{DNRPolicyCompiler}, atomic policy rollback. \\
 Native Proof A (macOS) & \texttt{ProofAMacOS\allowbreak Enforcement.swift} & \textbf{PASS} & \texttt{CLOCK\_MONOTONIC\_RAW} anti-tamper drift check, subdomain shield matching, \texttt{ManagedSettings} shield activation at $>30\text{\,s}$. \\
 Native Proof B (Android) & \texttt{proof\_b\_android\_\allowbreak enforcement.go} & \textbf{PASS} & Cross-midnight 20\,m splitter (23:50$\to$00:10), raw UDP DNS \texttt{m.youtube.com} $\to$ 31-byte \texttt{RCODE=3 NXDOMAIN}, allowlist forward. \\
-Android App JVM + AVD & \texttt{gradlew testDebug\allowbreak UnitTest} (37/37) & \textbf{PASS} & \texttt{FocusLogicTest} (18), \texttt{ScheduleLogicTest} (15), \texttt{BackendSyncTest} (3), \texttt{ExampleUnitTest} (1), plus live API 35 pairing, sync \& overlay block. \\
+Android App JVM + AVD & \texttt{gradlew testDebug\allowbreak UnitTest} (42/42) & \textbf{PASS} & \texttt{FocusLogicTest} (21), \texttt{ScheduleLogicTest} (15), \texttt{BackendSyncTest} (5), \texttt{ExampleUnitTest} (1), dual-auth system lock \& cross-network URL normalization, plus live AVD pairing \& capture. \\
 Live 7-Stage E2E & \texttt{:3001} Proxy $\leftrightarrow$ \texttt{:8080} & \textbf{PASS} & OWASP headers, Companion portal, JWT login, host app discovery + Finder 403 block, 0\,s strict block + explainer, pairing + remote ack, \texttt{+15m} approval. \\
 Simulator CDP Suite & \texttt{capture\_simulator.js} & \textbf{PASS} & All 5 guided viva scenarios end-to-end in headless Chrome with 0 console/runtime errors, verified dedup=1 and cross-device lockdown convergence. \\
 \bottomrule
@@ -645,7 +645,9 @@ During integration and production auditing, seven real defects surfaced (six bac
 \addlinespace[2pt]
 \textbf{F6: Productive-Time Score Penalty} & Working 2+ hours in \texttt{github.com} and \texttt{Goodnotes} dropped Attention Score to \texttt{0/100}. & \texttt{GetDailyAnalytics} summed \texttt{totalSec/60} across \textit{all} targets instead of filtering distraction categories (\texttt{isDist == true}). & Partitioned \texttt{distractionSec} separately from productive time in \texttt{analytics/handler.go}. \\
 \addlinespace[2pt]
-\textbf{F7: Compose Color Reference Typo} & Android \texttt{AttentionBudgetRingCard.kt} referenced \texttt{FocusGuardTheme.Danger} instead of \texttt{FocusGuardColors}. & \texttt{FocusGuardTheme} is a \texttt{@Composable} function, not the color-token \texttt{object}; unnoticed without local Android SDK compilation. & Corrected all 12 token references in \texttt{AttentionBudgetRingCard.kt} to \texttt{FocusGuardColors.*} during Android UI audit. \\
+\textbf{F7: Compose Color \& SQLite Cursor Deadlock} & \texttt{AttentionBudgetRingCard} failed Compose compile; SQLite \texttt{SetMaxOpenConns(1)} stalled 30\,s when nested queries ran inside open \texttt{rows.Next()} loops. & \texttt{FocusGuardTheme} is a \texttt{@Composable}, not the token object; deferred \texttt{rows.Close()} in Go held the sole SQLite pool slot across secondary queries. & Fixed color tokens in Compose and closed every Go \texttt{sql.Rows} cursor immediately prior to subsequent queries, reducing latency from 30\,s timeouts to $<9$\,ms. \\
+\addlinespace[2pt]
+\textbf{F8: MV3 Chrome False-Kills \& 623h Stat Drift} & macOS watcher quit Chrome after MV3 worker sleep (>95\,s); \texttt{www.} aliasing + dual ticking inflated daily Screen-On stats. & Watchdog treated idle WS gaps as uninstalled extensions; extension wrote both \texttt{apex} and \texttt{www.} keys across dual tickers without daily caps. & Replaced WS gap checks with on-disk Chromium \texttt{Preferences} verification and normalized single apex targets capped at elapsed seconds ($\le 86400$\,s/day). \\
 \bottomrule
 \end{tabularx}
 \end{table}

@@ -1128,15 +1128,18 @@ function renderDeviceScreenTimesGrid(deviceList) {
         </div>
         ${apps.length > 0 ? `
           <div style="display:flex;flex-direction:column;gap:6px;">
-            ${apps.map(a => `
+            ${apps.map(a => {
+              const appTitle = a.name || a.appName || a.targetValue || "App";
+              const appSec = a.usedSeconds ?? a.totalSeconds ?? 0;
+              return `
               <div class="screentime-app-row">
                 <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  ${renderAppIconHtml(a, 24)}
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(a.appName || "App")}</span>
+                  ${renderAppIconHtml({ name: appTitle, icon: a.icon }, 24)}
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(appTitle)}</span>
                 </div>
-                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(a.totalSeconds))}</span>
+                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(appSec))}</span>
               </div>
-            `).join("")}
+            `; }).join("")}
           </div>
         ` : `<div style="font-size:12px;color:var(--text-muted);">No app screen time recorded yet today.</div>`}
         ${safeId ? `<button class="btn btn-xs btn-outline" style="margin-top:auto;" onclick="window.inspectDeviceApps('${safeId}')">Manage Apps & Shield</button>` : ""}
@@ -1665,6 +1668,10 @@ function renderDevicesGrid() {
 
   container.innerHTML = list.map(dev => {
     const isOnline = dev.status === "ACTIVE" || dev.status === "ONLINE";
+    const isRemoteMode = dev.healthMetadata?.connectionMode === "REMOTE_FALLBACK";
+    const connBadge = isOnline
+      ? (isRemoteMode ? `<span class="kpi-badge badge-purple" style="font-size:10px;">CELLULAR / REMOTE</span>` : `<span class="kpi-badge badge-cyan" style="font-size:10px;">WIFI PRIMARY</span>`)
+      : "";
     const isLocked = dev.protectionState === "LOCKED";
     const safeId = escapeAttr(dev.id);
     const safeName = escapeAttr(dev.deviceName || "Device");
@@ -1678,7 +1685,7 @@ function renderDevicesGrid() {
             </div>
             <div>
               <div class="device-name">${escapeHtml(dev.deviceName || "FocusGuard Node")}</div>
-              <div class="device-platform">${escapeHtml(dev.platform)} • <span style="color: var(--accent-cyan);">${escapeHtml(dev.groupName || dev.role || "Managed")}</span></div>
+              <div class="device-platform">${escapeHtml(dev.platform)} • <span style="color: var(--accent-cyan);">${escapeHtml(dev.groupName || dev.role || "Managed")}</span> ${connBadge}</div>
             </div>
           </div>
           ${isLocked
@@ -2203,6 +2210,7 @@ window.generateNewPairingCode = async function () {
         state.currentLanApiUrl = lanData.apiUrl || `${lanOrigin}/api/v1`;
         const lanEl = document.getElementById("modal-lan-url");
         if (lanEl) lanEl.textContent = state.currentLanApiUrl;
+        renderRemoteNetworkPanel(lanData);
       }
     } catch (_) { }
 
@@ -2225,7 +2233,83 @@ window.generateNewPairingCode = async function () {
 window.copyLanUrl = function () {
   const u = state.currentLanApiUrl || `${window.location.origin}/api/v1`;
   navigator.clipboard?.writeText(u);
-  showToast(`Copied Server URL: ${u}`, "success");
+  showToast(`Copied LAN Primary URL: ${u}`, "success");
+};
+
+function renderRemoteNetworkPanel(info) {
+  state.currentRemoteApiUrl = info?.remoteApiUrl || "";
+  const statusEl = document.getElementById("modal-remote-status");
+  const inp = document.getElementById("modal-remote-url-input");
+  const startBtn = document.getElementById("btn-start-tunnel");
+  const stopBtn = document.getElementById("btn-stop-tunnel");
+  const copyBtn = document.getElementById("btn-copy-remote-url");
+
+  if (inp && document.activeElement !== inp) {
+    inp.value = info?.remoteOrigin || "";
+  }
+  if (info?.remoteActive) {
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color:#a7f3d0;">Primary: Same Wi-Fi (${escapeHtml(info.ip)}) • Secondary Remote Active: <strong>${escapeHtml(info.remoteOrigin)}</strong></span>`;
+    }
+    if (copyBtn) copyBtn.style.display = "inline-flex";
+    if (stopBtn) stopBtn.style.display = "inline-flex";
+    if (startBtn) startBtn.textContent = "↻ Restart Remote Tunnel";
+  } else {
+    if (statusEl) {
+      statusEl.textContent = "Same Wi-Fi stays primary. Enable a tunnel or paste an HTTPS relay URL so devices stay reachable on cellular data.";
+    }
+    if (copyBtn) copyBtn.style.display = "none";
+    if (stopBtn) stopBtn.style.display = info?.tunnelRunning ? "inline-flex" : "none";
+    if (startBtn) startBtn.textContent = "🌐 Enable Remote Fallback";
+  }
+}
+
+window.startCrossNetworkTunnel = async function () {
+  const btn = document.getElementById("btn-start-tunnel");
+  if (btn) { btn.disabled = true; btn.textContent = "Starting tunnel..."; }
+  try {
+    const res = await fetch("/api/network/remote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "start_tunnel" })
+    });
+    const data = await res.json();
+    renderRemoteNetworkPanel(data);
+    showToast(data.ok ? data.message : (data.message || "Tunnel unavailable; enter a custom HTTPS URL instead"), data.ok ? "success" : "alert");
+  } catch (_) {
+    showToast("Failed starting cross-network tunnel", "alert");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.stopCrossNetworkTunnel = async function () {
+  const res = await fetch("/api/network/remote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "stop_tunnel" })
+  });
+  const data = await res.json();
+  renderRemoteNetworkPanel(data);
+  showToast("Stopped remote tunnel; Same-WiFi Primary remains active.", "info");
+};
+
+window.saveRemoteFallbackUrl = async function () {
+  const raw = document.getElementById("modal-remote-url-input")?.value?.trim() || "";
+  const res = await fetch("/api/network/remote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "set", remoteOrigin: raw })
+  });
+  const data = await res.json();
+  renderRemoteNetworkPanel(data);
+  showToast(raw ? `Saved secondary fallback: ${data.remoteOrigin}` : "Cleared remote fallback URL", "success");
+};
+
+window.copyRemoteUrl = function () {
+  if (!state.currentRemoteApiUrl) return;
+  navigator.clipboard?.writeText(state.currentRemoteApiUrl);
+  showToast(`Copied Remote Fallback URL: ${state.currentRemoteApiUrl}`, "success");
 };
 
 window.copyPairingCode = function () {

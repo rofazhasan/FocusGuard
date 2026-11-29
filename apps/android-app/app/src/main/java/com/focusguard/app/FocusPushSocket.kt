@@ -56,7 +56,11 @@ object FocusPushSocket {
                         continue
                     }
 
-                    val baseUrl = FocusBackendClient.normalizeBaseUrl(FocusPrefs.backendUrl(appCtx))
+                    val resolved = FocusBackendClient.resolveBestEndpoint(appCtx)
+                    val baseUrl = resolved?.first ?: FocusBackendClient.normalizeBaseUrl(FocusPrefs.backendUrl(appCtx))
+                    val mode = resolved?.second ?: if (baseUrl.startsWith("https://", true)) "REMOTE_FALLBACK" else "LAN_PRIMARY"
+                    FocusPrefs.setBackendUrl(appCtx, baseUrl)
+                    FocusPrefs.setConnectionMode(appCtx, mode)
                     val token = FocusPrefs.deviceToken(appCtx)
                     val deviceId = FocusPrefs.deviceId(appCtx)
                     if (token.isBlank() || deviceId.isBlank()) break
@@ -143,6 +147,11 @@ object FocusPushSocket {
         }
     }
 
+    fun restartOnNetworkChange(context: Context) {
+        stop()
+        start(context)
+    }
+
     private fun buildWsUri(apiBaseUrl: String, token: String, deviceId: String): URI {
         val root = apiBaseUrl.trimEnd('/').removeSuffix("/api/v1")
         val wsRoot = when {
@@ -157,10 +166,11 @@ object FocusPushSocket {
         val keyBytes = ByteArray(16)
         SecureRandom().nextBytes(keyBytes)
         val secKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+        val hostHeader = if (port == 80 || port == 443) host else "$host:$port"
 
         val headers = buildString {
             append("GET ").append(path).append(" HTTP/1.1\r\n")
-            append("Host: ").append(host).append(':').append(port).append("\r\n")
+            append("Host: ").append(hostHeader).append("\r\n")
             append("Upgrade: websocket\r\n")
             append("Connection: Upgrade\r\n")
             append("Sec-WebSocket-Key: ").append(secKey).append("\r\n")

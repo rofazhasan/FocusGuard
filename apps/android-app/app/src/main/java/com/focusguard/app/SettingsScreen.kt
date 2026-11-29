@@ -88,12 +88,39 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                         } else {
                             "Pending"
                         }
+                        val modeLabel = when {
+                            state.pushConnected && state.connectionMode == "REMOTE_FALLBACK" -> "🟣 Cross-Network Fallback (Cellular/Remote)"
+                            state.pushConnected -> "🟢 Same-WiFi Primary (LAN)"
+                            state.serverOnline && state.connectionMode == "REMOTE_FALLBACK" -> "🟣 Cross-Network Fallback"
+                            state.serverOnline -> "🟢 Same-WiFi Primary"
+                            else -> "🟡 Offline"
+                        }
+                        var fallbackInput by remember(state.remoteBackendUrl) { mutableStateOf(state.remoteBackendUrl) }
                         Text(
                             text = "Device: ${state.deviceName} (${state.deviceId.take(8)}…)\n" +
-                                "Server: ${state.backendUrl} (auto-switches on Wi-Fi IP changes)\n" +
+                                "Mode: $modeLabel\n" +
+                                "Primary Wi-Fi: ${state.lanBackendUrl.ifBlank { state.backendUrl }}\n" +
+                                (if (state.remoteBackendUrl.isNotBlank()) "Remote Fallback: ${state.remoteBackendUrl}\n" else "Remote Fallback: Not configured (Wi-Fi only)\n") +
                                 "Policy v${state.policyVersion} • ${state.remoteBlocked.size} synced targets • Last sync: $lastSyncText",
                             style = MaterialTheme.typography.bodySmall
                         )
+                        OutlinedTextField(
+                            value = fallbackInput,
+                            onValueChange = { fallbackInput = it },
+                            label = { Text("Secondary Cross-Network URL (HTTPS Optional)") },
+                            placeholder = { Text("Auto-filled from Server on Wi-Fi") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    state.updateRemoteFallbackUrl(fallbackInput)
+                                    scope.launch { state.syncNow() }
+                                    Toast.makeText(context, "Saved cross-network fallback", Toast.LENGTH_SHORT).show()
+                                }
+                            ) { Text("Save Fallback") }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { scope.launch { state.syncNow() } },

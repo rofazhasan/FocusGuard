@@ -3,6 +3,7 @@ const net = require('net');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 function getLanIPv4() {
   const nets = os.networkInterfaces();
@@ -20,6 +21,174 @@ const PORT = parseInt(process.env.PORT || '3001', 10);
 const API_HOST = process.env.API_HOST || '127.0.0.1';
 const API_PORT = parseInt(process.env.API_PORT || '8080', 10);
 const PUBLIC_DIR = path.resolve(__dirname);
+const REMOTE_STATE_PATH = path.join(os.homedir(), '.focusguard_remote.json');
+
+let remoteConfig = loadRemoteConfig();
+let tunnelProcess = null;
+let tunnelLastError = '';
+
+function loadRemoteConfig() {
+  const envUrl = normalizeOrigin(process.env.FG_REMOTE_URL || '');
+  try {
+    if (fs.existsSync(REMOTE_STATE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(REMOTE_STATE_PATH, 'utf8'));
+      const saved = normalizeOrigin(parsed.remoteOrigin || '');
+      return {
+        remoteOrigin: envUrl || saved,
+        source: envUrl ? 'ENV' : (saved ? (parsed.source || 'MANUAL') : 'NONE')
+      };
+    }
+  } catch (_) { }
+  return { remoteOrigin: envUrl, source: envUrl ? 'ENV' : 'NONE' };
+}
+
+function saveRemoteConfig(remoteOrigin, source) {
+  remoteConfig = { remoteOrigin: normalizeOrigin(remoteOrigin), source: remoteOrigin ? (source || 'MANUAL') : 'NONE' };
+  try {
+    fs.writeFileSync(REMOTE_STATE_PATH, JSON.stringify({
+      remoteOrigin: remoteConfig.remoteOrigin,
+      source: remoteConfig.source,
+      updatedAt: new Date().toISOString()
+    }, null, 2));
+  } catch (_) { }
+}
+
+function normalizeOrigin(raw) {
+  let clean = String(raw || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (!/^https?:\/\//i.test(clean)) clean = `https://${clean}`;
+  clean = clean.replace(/\/api\/v1$/i, '');
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return `${u.protocol}//${u.host}`;
+  } catch (_) {
+    return '';
+  }
+}
+
+function getNetworkInfoPayload() {
+  const ip = getLanIPv4();
+  const lanOrigin = `http://${ip}:${PORT}`;
+  const remoteOrigin = remoteConfig.remoteOrigin || '';
+  return {
+    ip,
+    port: PORT,
+    primaryMode: 'SAME_NETWORK_LAN',
+    lanOrigin,
+    apiUrl: `${lanOrigin}/api/v1`,
+    remoteOrigin,
+    remoteApiUrl: remoteOrigin ? `${remoteOrigin}/api/v1` : '',
+    remoteActive: Boolean(remoteOrigin),
+    remoteSource: remoteConfig.source || 'NONE',
+    tunnelRunning: Boolean(tunnelProcess),
+    tunnelError: tunnelLastError
+  };
+}
+
+function stopRemoteTunnel() {
+  if (tunnelProcess) {
+    try { tunnelProcess.kill('SIGTERM'); } catch (_) { }
+    tunnelProcess = null;
+  }
+  tunnelLastError = '';
+  if (remoteConfig.source === 'TUNNEL') {
+    saveRemoteConfig('', 'NONE');
+  }
+}
+
+function startBuiltInTunnel() {
+  return new Promise((resolve) => {
+    stopRemoteTunnel();
+    tunnelLastError = '';
+    const candidates = [
+      { bin: 'cloudflared', args: ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${PORT}`] },
+      { bin: 'ssh', args: ['-o', 'StrictHostKeyChecking=no', '-o', 'ServerAliveInterval=30', '-o', 'ExitOnForwardFailure=yes', '-R', `80:localhost:${PORT}`, 'nokey@localhost.run'] }
+    ];
+
+    let idx = 0;
+    let settled = false;
+    const finish = (ok, msg) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, message: msg, ...getNetworkInfoPayload() });
+    };
+
+    const tryNext = () => {
+      if (settled) return;
+      if (idx >= candidates.length) {
+        tunnelLastError = 'No remote tunnel binary connected; paste an HTTPS relay/Tailscale URL manually.';
+        return finish(false, tunnelLastError);
+      }
+      const { bin, args } = candidates[idx++];
+      let child;
+      try {
+        child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (e) {
+        return tryNext();
+      }
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          if (bin === 'cloudflared') {
+            try { child.kill('SIGTERM'); } catch (_) { }
+            tryNext();
+          } else {
+            tunnelLastError = 'Remote tunnel timed out waiting for HTTPS endpoint.';
+            try { child.kill('SIGTERM'); } catch (_) { }
+            finish(false, tunnelLastError);
+          }
+        }
+      }, 9000);
+
+      const handleChunk = (buf) => {
+        const text = buf.toString('utf8');
+        const matches = text.match(/https:\/\/[a-zA-Z0-9.-]+\.(?:trycloudflare\.com|lhr\.life|localhost\.run|ngrok-free\.app|ts\.net)/g);
+        if (matches && matches.length > 0) {
+          const url = normalizeOrigin(matches[0]);
+          if (url) {
+            clearTimeout(timer);
+            tunnelProcess = child;
+            saveRemoteConfig(url, 'TUNNEL');
+            finish(true, `Cross-network fallback active via ${url}`);
+          }
+        }
+      };
+
+      child.stdout.on('data', handleChunk);
+      child.stderr.on('data', handleChunk);
+      child.on('error', () => {
+        clearTimeout(timer);
+        if (!settled) tryNext();
+      });
+      child.on('exit', () => {
+        if (tunnelProcess === child) {
+          tunnelProcess = null;
+          if (remoteConfig.source === 'TUNNEL') {
+            saveRemoteConfig('', 'NONE');
+          }
+        }
+        if (!settled) {
+          clearTimeout(timer);
+          tryNext();
+        }
+      });
+    };
+
+    tryNext();
+  });
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (c) => { if (raw.length < 16384) raw += c; });
+    req.on('end', () => {
+      try { resolve(raw ? JSON.parse(raw) : {}); } catch (_) { resolve({}); }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -67,15 +236,36 @@ function proxyHttpRequest(req, res) {
   req.pipe(proxyReq, { end: true });
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const rawUrl = req.url || '/';
 
-  if (rawUrl === '/api/lan-info') {
-    const ip = getLanIPv4();
-    const lanOrigin = `http://${ip}:${PORT}`;
+  if (rawUrl === '/api/lan-info' || rawUrl === '/api/network/remote') {
     applySecurityHeaders(res);
+    if (rawUrl === '/api/network/remote' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const action = String(body.action || 'set').toLowerCase();
+      if (action === 'start_tunnel') {
+        const result = await startBuiltInTunnel();
+        res.writeHead(result.ok ? 200 : 502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(JSON.stringify(result));
+        return;
+      }
+      if (action === 'stop_tunnel') {
+        stopRemoteTunnel();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(JSON.stringify({ ok: true, message: 'Cross-network tunnel stopped; Same-WiFi Primary active.', ...getNetworkInfoPayload() }));
+        return;
+      }
+      const nextOrigin = normalizeOrigin(body.remoteOrigin || '');
+      stopRemoteTunnel();
+      saveRemoteConfig(nextOrigin, nextOrigin ? 'MANUAL' : 'NONE');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.end(JSON.stringify({ ok: true, ...getNetworkInfoPayload() }));
+      return;
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(JSON.stringify({ ip, port: PORT, lanOrigin, apiUrl: `${lanOrigin}/api/v1` }));
+    res.end(JSON.stringify(getNetworkInfoPayload()));
     return;
   }
 

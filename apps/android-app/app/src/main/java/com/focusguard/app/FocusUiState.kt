@@ -53,6 +53,12 @@ class FocusUiState(private val context: Context) {
         private set
     var backendUrl by mutableStateOf(FocusPrefs.DEFAULT_BACKEND_URL)
         private set
+    var lanBackendUrl by mutableStateOf("")
+        private set
+    var remoteBackendUrl by mutableStateOf("")
+        private set
+    var connectionMode by mutableStateOf("LAN_PRIMARY")
+        private set
     var deviceName by mutableStateOf("")
         private set
     var deviceId by mutableStateOf("")
@@ -105,6 +111,9 @@ class FocusUiState(private val context: Context) {
         specialBypassUntil = FocusPrefs.specialBypassUntil(context)
         schedules = FocusPrefs.schedules(context)
         backendUrl = FocusPrefs.backendUrl(context)
+        lanBackendUrl = FocusPrefs.lanBackendUrl(context)
+        remoteBackendUrl = FocusPrefs.remoteBackendUrl(context)
+        connectionMode = FocusPrefs.connectionMode(context)
         deviceName = FocusPrefs.deviceName(context)
         deviceId = FocusPrefs.deviceId(context)
         deviceToken = FocusPrefs.deviceToken(context)
@@ -233,6 +242,15 @@ class FocusUiState(private val context: Context) {
 
     fun dismissNudge() {
         FocusPrefs.clearLastNudge(context)
+        refresh()
+    }
+
+    fun updateRemoteFallbackUrl(url: String) {
+        val clean = url.trim().let {
+            if (it.isBlank()) "" else FocusBackendClient.normalizeBaseUrl(it)
+        }
+        FocusPrefs.setRemoteBackendUrl(context, clean)
+        FocusPushSocket.restartOnNetworkChange(context)
         refresh()
     }
 

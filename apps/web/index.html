@@ -724,11 +724,32 @@
                 With Code</button>
             </div>
             <div style="margin-top: 8px; font-size: 11px; color: var(--text-secondary);">
-              Auto Wi-Fi Discovery Active • Manual Fallback: <code id="modal-lan-url" style="color: var(--accent-cyan);">Detecting LAN IP...</code>
-              <button class="btn btn-xs btn-secondary" style="margin-left: 6px; padding: 2px 6px;" onclick="window.copyLanUrl()">Copy URL</button>
+              <strong>Primary (Same Wi-Fi):</strong> <code id="modal-lan-url" style="color: var(--accent-cyan);">Detecting LAN IP...</code>
+              <button class="btn btn-xs btn-secondary" style="margin-left: 6px; padding: 2px 6px;" onclick="window.copyLanUrl()">Copy LAN</button>
             </div>
           </div>
           <div class="qr-box" id="modal-qr-box" title="Scan on Phone/Tablet on same Wi-Fi"></div>
+        </div>
+
+        <div class="quick-rule-box" style="margin-top: 12px; padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <div>
+              <span class="form-label" style="margin: 0;">Secondary Cross-Network Fallback (Mobile Data / Other Wi-Fi)</span>
+              <div style="font-size: 11px; color: var(--text-muted);" id="modal-remote-status">
+                Same Wi-Fi stays primary. Enable a tunnel or paste an HTTPS relay URL so devices stay reachable on cellular data.
+              </div>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button class="btn btn-xs btn-primary" id="btn-start-tunnel" onclick="window.startCrossNetworkTunnel()">🌐 Enable Remote Fallback</button>
+              <button class="btn btn-xs btn-outline" id="btn-stop-tunnel" onclick="window.stopCrossNetworkTunnel()" style="display: none;">⏹ Stop</button>
+            </div>
+          </div>
+          <div style="display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap;">
+            <input type="text" id="modal-remote-url-input" class="form-input" style="flex: 1; min-width: 190px; font-size: 12px;"
+              placeholder="e.g. https://focusguard.ts.net or https://xxxx.lhr.life">
+            <button class="btn btn-xs btn-secondary" onclick="window.saveRemoteFallbackUrl()">Save HTTPS URL</button>
+            <button class="btn btn-xs btn-outline" id="btn-copy-remote-url" onclick="window.copyRemoteUrl()" style="display: none;">📋 Copy</button>
+          </div>
         </div>
 
         <div id="modal-pending-approval-box"></div>

@@ -279,12 +279,18 @@ object FocusBackendClient {
             val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    FocusPushSocket.restartOnNetworkChange(appCtx)
                     triggerImmediateReconnectSync(appCtx)
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                        if (!FocusPrefs.isServerOnline(appCtx)) {
+                    val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    val isWifiOrLan = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    if (hasInternet) {
+                        val shouldPromote = isWifiOrLan && FocusPrefs.connectionMode(appCtx) == "REMOTE_FALLBACK"
+                        if (!FocusPrefs.isServerOnline(appCtx) || shouldPromote) {
+                            FocusPushSocket.restartOnNetworkChange(appCtx)
                             triggerImmediateReconnectSync(appCtx)
                         }
                     }
@@ -335,6 +341,70 @@ object FocusBackendClient {
             if (ok) return true
         }
         return false
+    }
+
+    private fun isLocalOrWifiTransportActive(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val net = cm.activeNetwork ?: return true
+            val caps = cm.getNetworkCapabilities(net) ?: return true
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }.getOrDefault(true)
+    }
+
+    /**
+     * Resolves the best active endpoint with strict priority:
+     * 1. PRIMARY: Same-network LAN / Wi-Fi endpoint (low latency local router)
+     * 2. PRIMARY REDISCOVERY: UDP LAN broadcast if on Wi-Fi and stored LAN IP changed
+     * 3. SECONDARY FALLBACK: Cross-network HTTPS/relay endpoint (for mobile data / external Wi-Fi)
+     */
+    fun resolveBestEndpoint(context: Context): Pair<String, String>? {
+        val onLan = isLocalOrWifiTransportActive(context)
+        val lanCandidate = FocusPrefs.lanBackendUrl(context).trim().ifBlank {
+            val current = FocusPrefs.backendUrl(context).trim()
+            if (current.startsWith("https://", ignoreCase = true)) "" else current
+        }
+
+        if (onLan && lanCandidate.isNotBlank() && checkHealth(lanCandidate, 950)) {
+            return normalizeBaseUrl(lanCandidate) to "LAN_PRIMARY"
+        }
+
+        if (onLan) {
+            val discovered = discoverBackendUrl(context, skipStoredUrl = true)
+            if (!discovered.isNullOrBlank()) {
+                FocusPrefs.setLanBackendUrl(context, discovered)
+                return discovered to "LAN_PRIMARY"
+            }
+        }
+
+        val remoteCandidate = FocusPrefs.remoteBackendUrl(context).trim()
+        if (remoteCandidate.isNotBlank()) {
+            val cleanRemote = normalizeBaseUrl(remoteCandidate)
+            if (checkHealth(cleanRemote, 2400)) {
+                return cleanRemote to "REMOTE_FALLBACK"
+            }
+        }
+        return null
+    }
+
+    private fun refreshNetworkConfigFromServer(context: Context, activeBaseUrl: String) {
+        runCatching {
+            val root = activeBaseUrl.trimEnd('/').removeSuffix("/api/v1")
+            val resp = request("GET", "$root/api/lan-info")
+            if (resp.code in 200..299 && resp.body.isNotBlank()) {
+                val obj = JSONObject(resp.body)
+                val lanApi = obj.optString("apiUrl", "").trim()
+                if (lanApi.isNotBlank() && !lanApi.contains("127.0.0.1")) {
+                    FocusPrefs.setLanBackendUrl(context, normalizeBaseUrl(lanApi))
+                }
+                val remoteApi = obj.optString("remoteApiUrl", "").trim()
+                if (remoteApi.isNotBlank()) {
+                    FocusPrefs.setRemoteBackendUrl(context, normalizeBaseUrl(remoteApi))
+                }
+            }
+        }
     }
 
     /**
@@ -483,10 +553,10 @@ object FocusBackendClient {
         if (trimmed.endsWith("/companion.html")) {
             trimmed = trimmed.removeSuffix("/companion.html")
         }
-        // If user entered bare host/IP without port (e.g. 192.168.1.102), default to proxy port 3001
+        // Default bare host/IP to HTTP port 3001; preserve explicit ports and HTTPS default port 443
         val afterScheme = trimmed.substringAfter("://")
         val hostPart = afterScheme.substringBefore("/")
-        if (!hostPart.contains(":")) {
+        if (!hostPart.contains(":") && !trimmed.startsWith("https://", ignoreCase = true)) {
             val rest = if ('/' in afterScheme) "/" + afterScheme.substringAfter("/") else ""
             trimmed = trimmed.substringBefore("://") + "://" + hostPart + ":3001" + rest
         }
@@ -571,11 +641,15 @@ object FocusBackendClient {
                 .put("publicKey", "ed25519-android-${cleanDeviceName.hashCode()}")
 
             val orderedCandidates = LinkedHashSet<String>()
+            discoverBackendUrl(context)?.let { orderedCandidates.add(it) }
+            orderedCandidates.addAll(FALLBACK_URLS)
             if (rawUrl.isNotBlank()) {
                 orderedCandidates.add(normalizeBaseUrl(rawUrl))
             }
-            discoverBackendUrl(context)?.let { orderedCandidates.add(it) }
-            orderedCandidates.addAll(FALLBACK_URLS)
+            val savedRemote = FocusPrefs.remoteBackendUrl(context).trim()
+            if (savedRemote.isNotBlank()) {
+                orderedCandidates.add(normalizeBaseUrl(savedRemote))
+            }
 
             var activeBase = orderedCandidates.firstOrNull() ?: FocusPrefs.DEFAULT_BACKEND_URL
             var resp: HttpResp? = null
@@ -814,10 +888,16 @@ object FocusBackendClient {
 
     suspend fun syncAll(context: Context, forceTelemetry: Boolean = true): SyncOutcome = withContext(Dispatchers.IO) {
         var base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
+        var resolvedMode = FocusPrefs.connectionMode(context)
         val deviceId = FocusPrefs.deviceId(context)
         val token = FocusPrefs.deviceToken(context)
         if (deviceId.isBlank() || token.isBlank()) {
             return@withContext SyncOutcome(ok = false, message = "Not paired with FocusGuard backend.")
+        }
+
+        resolveBestEndpoint(context)?.let { (bestUrl, mode) ->
+            base = bestUrl
+            resolvedMode = mode
         }
 
         val now = System.currentTimeMillis()
@@ -839,23 +919,34 @@ object FocusBackendClient {
             .put("appVersion", "2.0")
             .put("policyVersion", FocusPrefs.policyVersion(context))
             .put("protectionState", stateLabel)
-            .put("healthMetadata", buildHealthMetadata(context, newIconsUploaded))
+            .put("connectionMode", resolvedMode)
+            .put("healthMetadata", buildHealthMetadata(context, newIconsUploaded).put("connectionMode", resolvedMode))
             .put("timestamp", isoNow())
         var hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
         if (hbResp == null && now - lastDiscoveryAttemptAt > 6_000L) {
             lastDiscoveryAttemptAt = now
-            val rediscovered = discoverBackendUrl(context, skipStoredUrl = true)
-            if (rediscovered != null && rediscovered != base) {
-                base = rediscovered
-                hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
+            val fallbackRemote = FocusPrefs.remoteBackendUrl(context).trim()
+            if (fallbackRemote.isNotBlank()) {
+                val remoteNorm = normalizeBaseUrl(fallbackRemote)
+                if (remoteNorm != base) {
+                    hbResp = runCatching { request("POST", "$remoteNorm/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
+                    if (hbResp != null && hbResp.code in 200..299) {
+                        base = remoteNorm
+                        resolvedMode = "REMOTE_FALLBACK"
+                    }
+                }
             }
         }
         if (hbResp == null || hbResp.code !in 200..299) {
             FocusPrefs.setServerOnline(context, false)
+            FocusPrefs.setConnectionMode(context, "OFFLINE")
             onSyncListener?.invoke()
             val code = hbResp?.code ?: 0
             return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Offline / reconnecting ($code)…")
         }
+        FocusPrefs.setBackendUrl(context, base)
+        FocusPrefs.setConnectionMode(context, resolvedMode)
+        refreshNetworkConfigFromServer(context, base)
         if (newIconsUploaded.isNotEmpty()) {
             FocusPrefs.markIconPackagesUploaded(context, newIconsUploaded)
         }

@@ -195,8 +195,10 @@ fun FocusScreen(state: FocusUiState, now: State<Long>) {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             val netLabel = when {
-                                state.pushConnected -> "🟢 Push Live (Battery Saver)"
-                                state.serverOnline -> "🟢 Connected"
+                                state.pushConnected && state.connectionMode == "REMOTE_FALLBACK" -> "🟣 Mobile/Remote Fallback"
+                                state.pushConnected -> "🟢 Wi-Fi Primary (Push Live)"
+                                state.serverOnline && state.connectionMode == "REMOTE_FALLBACK" -> "🟣 Remote Fallback"
+                                state.serverOnline -> "🟢 Wi-Fi Primary"
                                 else -> "🟡 Offline (Auto-Reconnecting)"
                             }
                             Text(

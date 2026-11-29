@@ -136,4 +136,24 @@ class BackendSyncTest {
         assertTrue("instagram.com" in parsed.blockedWebsites)
         assertTrue("wikipedia.org" !in parsed.blockedWebsites)
     }
+
+    @Test
+    fun normalizesPrimaryLanAndHttpsRemoteUrlsCleanly() {
+        assertEquals(
+            "http://192.168.1.50:3001/api/v1",
+            FocusBackendClient.normalizeBaseUrl("192.168.1.50")
+        )
+        assertEquals(
+            "http://10.29.36.114:3001/api/v1",
+            FocusBackendClient.normalizeBaseUrl("http://10.29.36.114:3001/api/v1")
+        )
+        assertEquals(
+            "https://focusguard-relay.trycloudflare.com/api/v1",
+            FocusBackendClient.normalizeBaseUrl("https://focusguard-relay.trycloudflare.com")
+        )
+        assertEquals(
+            "https://my-mac.tail1234.ts.net/api/v1",
+            FocusBackendClient.normalizeBaseUrl("https://my-mac.tail1234.ts.net/api/v1/")
+        )
+    }
 }

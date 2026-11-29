@@ -76,6 +76,9 @@ object FocusPrefs {
     private const val KEY_SPECIAL_BYPASS_UNTIL = "specialBypassUntil"
     private const val KEY_SPECIAL_BYPASS_REASON = "specialBypassReason"
     private const val KEY_UPLOADED_ICON_PKGS = "uploadedIconPackages"
+    private const val KEY_LAN_BACKEND_URL = "lanBackendUrl"
+    private const val KEY_REMOTE_BACKEND_URL = "remoteBackendUrl"
+    private const val KEY_CONNECTION_MODE = "connectionMode"
     private const val KEY_LAST_NUDGE = "lastNudgeMessage"
     private const val KEY_LAST_NUDGE_AT = "lastNudgeAt"
 
@@ -358,6 +361,27 @@ object FocusPrefs {
         prefs(context).edit().putString(KEY_BACKEND_URL, url).apply()
     }
 
+    fun lanBackendUrl(context: Context): String =
+        prefs(context).getString(KEY_LAN_BACKEND_URL, "") ?: ""
+
+    fun setLanBackendUrl(context: Context, url: String) {
+        prefs(context).edit().putString(KEY_LAN_BACKEND_URL, url).apply()
+    }
+
+    fun remoteBackendUrl(context: Context): String =
+        prefs(context).getString(KEY_REMOTE_BACKEND_URL, "") ?: ""
+
+    fun setRemoteBackendUrl(context: Context, url: String) {
+        prefs(context).edit().putString(KEY_REMOTE_BACKEND_URL, url).apply()
+    }
+
+    fun connectionMode(context: Context): String =
+        prefs(context).getString(KEY_CONNECTION_MODE, "LAN_PRIMARY") ?: "LAN_PRIMARY"
+
+    fun setConnectionMode(context: Context, mode: String) {
+        prefs(context).edit().putString(KEY_CONNECTION_MODE, mode).apply()
+    }
+
     fun deviceName(context: Context): String =
         prefs(context).getString(KEY_DEVICE_NAME, null)
             ?: "${android.os.Build.MODEL ?: "Android"} (2203027)"
@@ -379,11 +403,19 @@ object FocusPrefs {
     }
 
     fun saveCredentials(context: Context, url: String, deviceId: String, token: String) {
-        prefs(context).edit()
+        val isHttpsRemote = url.startsWith("https://", ignoreCase = true)
+        val editor = prefs(context).edit()
             .putString(KEY_BACKEND_URL, url)
             .putString(KEY_DEVICE_ID, deviceId)
             .putString(KEY_DEVICE_TOKEN, token)
-            .apply()
+        if (isHttpsRemote) {
+            editor.putString(KEY_REMOTE_BACKEND_URL, url)
+            editor.putString(KEY_CONNECTION_MODE, "REMOTE_FALLBACK")
+        } else {
+            editor.putString(KEY_LAN_BACKEND_URL, url)
+            editor.putString(KEY_CONNECTION_MODE, "LAN_PRIMARY")
+        }
+        editor.apply()
     }
 
     fun clearPairing(context: Context) {
