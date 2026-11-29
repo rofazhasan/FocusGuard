@@ -31,6 +31,7 @@ echo -e "${BLUE}==> Starting FocusGuard Fleet Command Center (:3001)...${NC}"
 cd "$REPO_ROOT/apps/web"
 PORT=3001 nohup node "$REPO_ROOT/apps/web/server.js" > "$REPO_ROOT/.pids/web.log" 2>&1 </dev/null &
 WEB_PID=$!
+disown $WEB_PID 2>/dev/null || true
 echo $WEB_PID > "$REPO_ROOT/.pids/web.pid"
 
 sleep 1
