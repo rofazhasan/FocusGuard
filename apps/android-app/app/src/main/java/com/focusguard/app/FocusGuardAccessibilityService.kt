@@ -62,9 +62,19 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     /** Fires when a pause or a schedule window changes state while an app is open. */
     private val recheck = Runnable { evaluate(lastPackage, System.currentTimeMillis()) }
 
+    /** Polls backend while AccessibilityService runs so remote blocks/unblocks apply even mid-app. */
+    private val periodicSync = object : Runnable {
+        override fun run() {
+            maybeBackgroundSync(System.currentTimeMillis())
+            handler.postDelayed(this, 6_000L)
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        handler.removeCallbacks(periodicSync)
+        handler.postDelayed(periodicSync, 2_000L)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -79,6 +89,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             if (overlay != null && now - overlayShownAt > OWN_EVENT_GRACE_MS) removeOverlay()
             lastPackage = null
             handler.removeCallbacks(recheck)
+            FocusPrefs.setLastForegroundApp(this, pkg, "FocusGuard")
             return
         }
 
@@ -87,13 +98,14 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         if (isTransient(pkg)) return
 
         lastPackage = pkg
+        FocusPrefs.setLastForegroundApp(this, pkg, appLabel(pkg))
         evaluate(pkg, now)
         maybeBackgroundSync(now)
     }
 
     private fun maybeBackgroundSync(now: Long) {
         if (!FocusPrefs.isPaired(this)) return
-        if (now - lastBgSyncAt < 15_000L) return
+        if (now - lastBgSyncAt < 5_000L) return
         lastBgSyncAt = now
         Thread {
             kotlinx.coroutines.runBlocking { FocusBackendClient.syncAll(this@FocusGuardAccessibilityService) }
@@ -423,12 +435,14 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         handler.removeCallbacks(recheck)
+        handler.removeCallbacks(periodicSync)
         removeOverlay()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(recheck)
+        handler.removeCallbacks(periodicSync)
         removeOverlay()
         super.onDestroy()
     }

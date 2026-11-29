@@ -58,6 +58,8 @@ object FocusPrefs {
     private const val KEY_REMOTE_BLOCKED_APPS = "remoteBlockedApps"
     private const val KEY_LAST_SYNC_AT = "lastSyncAt"
     private const val KEY_SYNC_SEQUENCE = "syncSequence"
+    private const val KEY_LAST_FG_PKG = "lastForegroundPackage"
+    private const val KEY_LAST_FG_LABEL = "lastForegroundLabel"
 
     private const val DAY_MS = 86_400_000L
 
@@ -262,6 +264,17 @@ object FocusPrefs {
     fun setLastSyncAt(context: Context, millis: Long) {
         prefs(context).edit().putLong(KEY_LAST_SYNC_AT, millis).apply()
     }
+
+    fun setLastForegroundApp(context: Context, pkg: String, label: String) {
+        prefs(context).edit()
+            .putString(KEY_LAST_FG_PKG, pkg)
+            .putString(KEY_LAST_FG_LABEL, label)
+            .apply()
+    }
+
+    fun lastForegroundPackage(context: Context): String = prefs(context).getString(KEY_LAST_FG_PKG, "") ?: ""
+
+    fun lastForegroundLabel(context: Context): String = prefs(context).getString(KEY_LAST_FG_LABEL, "") ?: ""
 
     @Synchronized
     fun nextSyncSequence(context: Context): Int {

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -136,7 +137,7 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	devicesList := []Device{}
 
 	if h.db != nil {
-		query := `SELECT id, user_id, device_name, platform, COALESCE(client_type, 'EXTENSION'), os_version, COALESCE(app_version, '1.0.0'), COALESCE(role, 'PERSONAL'), COALESCE(group_name, 'General'), COALESCE(active_target, ''), status, COALESCE(protection_state, 'PROTECTED'), policy_version, last_seen_at, created_at, revoked_at
+		query := `SELECT id, user_id, device_name, platform, COALESCE(client_type, 'EXTENSION'), os_version, COALESCE(app_version, '1.0.0'), COALESCE(role, 'PERSONAL'), COALESCE(group_name, 'General'), COALESCE(active_target, ''), COALESCE(health_metadata, '{}'), status, COALESCE(protection_state, 'PROTECTED'), policy_version, last_seen_at, created_at, revoked_at
 		          FROM devices WHERE user_id = $1 AND status != 'REVOKED' ORDER BY created_at DESC`
 		rows, err := h.db.QueryContext(r.Context(), query, claims.UserID.String())
 		if err != nil {
@@ -148,14 +149,19 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 
 		now := time.Now().UTC()
 		for rows.Next() {
-			var idStr, userIDStr, devNameStr, platStr, clientStr, roleStr, groupStr, activeTargStr, statStr, protStr string
+			var idStr, userIDStr, devNameStr, platStr, clientStr, roleStr, groupStr, activeTargStr, metaJsonStr, statStr, protStr string
 			var appVer, osVer sql.NullString
 			var polVer int
 			var lastSeen, createdAt time.Time
 			var revokedAt sql.NullTime
 
-			if err := rows.Scan(&idStr, &userIDStr, &devNameStr, &platStr, &clientStr, &osVer, &appVer, &roleStr, &groupStr, &activeTargStr, &statStr, &protStr, &polVer, &lastSeen, &createdAt, &revokedAt); err != nil {
+			if err := rows.Scan(&idStr, &userIDStr, &devNameStr, &platStr, &clientStr, &osVer, &appVer, &roleStr, &groupStr, &activeTargStr, &metaJsonStr, &statStr, &protStr, &polVer, &lastSeen, &createdAt, &revokedAt); err != nil {
 				continue
+			}
+
+			var metaMap map[string]interface{}
+			if strings.TrimSpace(metaJsonStr) != "" && metaJsonStr != "{}" {
+				_ = json.Unmarshal([]byte(metaJsonStr), &metaMap)
 			}
 
 			d := Device{
@@ -167,6 +173,7 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 				Role:            roleStr,
 				GroupName:       groupStr,
 				ActiveTarget:    activeTargStr,
+				HealthMetadata:  metaMap,
 				Status:          DeviceStatus(statStr),
 				ProtectionState: protStr,
 				PolicyVersion:   polVer,
@@ -209,12 +216,12 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	now := time.Now().UTC()
-	var currentStatus string
+	var currentStatus, ownerUserIDStr string
 	var policyVersion int
 
 	if h.db != nil {
-		q := `SELECT status, policy_version FROM devices WHERE id = $1`
-		err := h.db.QueryRowContext(r.Context(), q, deviceIDStr).Scan(&currentStatus, &policyVersion)
+		q := `SELECT user_id, status, policy_version FROM devices WHERE id = $1`
+		err := h.db.QueryRowContext(r.Context(), q, deviceIDStr).Scan(&ownerUserIDStr, &currentStatus, &policyVersion)
 		if err == sql.ErrNoRows {
 			apierror.Write(w, http.StatusNotFound, apierror.CodeDeviceNotFound, "Device not found", reqID)
 			return
@@ -228,15 +235,33 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Update heartbeat in DB
+		// Update heartbeat & full healthMetadata JSON in DB
 		activeTarget := ""
+		metaBytes := []byte("{}")
 		if req.HealthMetadata != nil {
 			if at, ok := req.HealthMetadata["activeTarget"].(string); ok {
 				activeTarget = at
 			}
+			if b, err := json.Marshal(req.HealthMetadata); err == nil {
+				metaBytes = b
+			}
 		}
-		updateQ := `UPDATE devices SET last_seen_at = $1, status = 'ACTIVE', active_target = COALESCE(NULLIF($2, ''), active_target) WHERE id = $3`
-		_, _ = h.db.ExecContext(r.Context(), updateQ, now, activeTarget, deviceIDStr)
+		updateQ := `UPDATE devices SET last_seen_at = $1, status = 'ACTIVE', active_target = COALESCE(NULLIF($2, ''), active_target), health_metadata = $3 WHERE id = $4`
+		_, _ = h.db.ExecContext(r.Context(), updateQ, now, activeTarget, string(metaBytes), deviceIDStr)
+
+		if h.wsHub != nil {
+			if uid, err := uuid.Parse(ownerUserIDStr); err == nil {
+				h.wsHub.BroadcastToUser(uid, events.EventMessage{
+					Event: "DEVICE_HEARTBEAT",
+					Payload: map[string]interface{}{
+						"deviceId":       deviceIDStr,
+						"activeTarget":   activeTarget,
+						"healthMetadata": req.HealthMetadata,
+						"timestamp":      now.Unix(),
+					},
+				})
+			}
+		}
 	} else {
 		currentStatus = "ACTIVE"
 		policyVersion = 1
@@ -255,6 +280,542 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+type DeviceAppItem struct {
+	Name         string `json:"name"`
+	Target       string `json:"target"`
+	TargetType   string `json:"targetType"`
+	Category     string `json:"category"`
+	UsedMinutes  int    `json:"usedMinutes"`
+	UsedSeconds  int    `json:"usedSeconds"`
+	IsForeground bool   `json:"isForeground"`
+	IsBlocked    bool   `json:"isBlocked"`
+	PolicyID     string `json:"policyId,omitempty"`
+	PolicyName   string `json:"policyName,omitempty"`
+	LimitSeconds int    `json:"limitSeconds"`
+}
+
+func normalizeAppTargetKey(val string) string {
+	s := strings.ToLower(strings.TrimSpace(val))
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimPrefix(s, "www.")
+	s = strings.TrimSuffix(s, ".app")
+	return s
+}
+
+func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
+	reqID := requestid.FromContext(r.Context())
+	claims, ok := auth.GetUserClaims(r.Context())
+	if !ok {
+		apierror.Write(w, http.StatusUnauthorized, apierror.CodeAuthInvalid, "Unauthorized", reqID)
+		return
+	}
+
+	deviceIDStr := chi.URLParam(r, "id")
+	if h.db == nil || deviceIDStr == "" {
+		apierror.Write(w, http.StatusBadRequest, apierror.CodeValidationError, "Device ID required", reqID)
+		return
+	}
+
+	var devName, plat, activeTarget, metaJSON string
+	err := h.db.QueryRowContext(r.Context(), `
+		SELECT device_name, platform, COALESCE(active_target, ''), COALESCE(health_metadata, '{}')
+		FROM devices WHERE id = $1 AND user_id = $2 AND status != 'REVOKED'
+	`, deviceIDStr, claims.UserID.String()).Scan(&devName, &plat, &activeTarget, &metaJSON)
+	if err == sql.ErrNoRows {
+		apierror.Write(w, http.StatusNotFound, apierror.CodeDeviceNotFound, "Device not found", reqID)
+		return
+	} else if err != nil {
+		apierror.Write(w, http.StatusInternalServerError, apierror.CodeInternalError, "Database error", reqID)
+		return
+	}
+
+	var meta map[string]interface{}
+	_ = json.Unmarshal([]byte(metaJSON), &meta)
+	fgPkg, _ := meta["foregroundPackage"].(string)
+	fgLabel, _ := meta["foregroundLabel"].(string)
+
+	// Load device-reported blocked packages
+	localBlocked := make(map[string]bool)
+	if arr, ok := meta["blockedApps"].([]interface{}); ok {
+		for _, v := range arr {
+			if s, ok := v.(string); ok && s != "" {
+				localBlocked[normalizeAppTargetKey(s)] = true
+			}
+		}
+	}
+
+	// Load enabled policies applicable to this device
+	type polMatch struct {
+		id, name, mode string
+		limitSec       int
+	}
+	polByKey := make(map[string]polMatch)
+	origByKey := make(map[string]struct{ tType, tVal string })
+	pRows, pErr := h.db.QueryContext(r.Context(), `
+		SELECT p.id, p.name, p.limit_seconds, p.enforcement_mode, pt.target_type, pt.target_value
+		FROM policies p
+		JOIN policy_targets pt ON pt.policy_id = p.id
+		WHERE p.user_id = $1 AND p.is_enabled = 1
+		  AND (
+			NOT EXISTS (SELECT 1 FROM policy_assignments pa WHERE pa.policy_id = p.id)
+			OR EXISTS (SELECT 1 FROM policy_assignments pa WHERE pa.policy_id = p.id AND pa.device_id = $2)
+		  )
+	`, claims.UserID.String(), deviceIDStr)
+	if pErr == nil {
+		defer pRows.Close()
+		for pRows.Next() {
+			var pid, pname, mode, tType, tVal string
+			var limit int
+			if err := pRows.Scan(&pid, &pname, &limit, &mode, &tType, &tVal); err == nil {
+				key := normalizeAppTargetKey(tVal)
+				polByKey[key] = polMatch{id: pid, name: pname, mode: mode, limitSec: limit}
+				origByKey[key] = struct{ tType, tVal string }{tType: strings.ToUpper(tType), tVal: tVal}
+			}
+		}
+	}
+
+	// Load usage aggregates reported for this device today (fallback to user total if website telemetry)
+	today := time.Now().UTC().Format("2006-01-02")
+	usageByKey := make(map[string]int)
+	uRows, uErr := h.db.QueryContext(r.Context(), `
+		SELECT target_value, COALESCE(SUM(total_duration_seconds), 0)
+		FROM usage_aggregates
+		WHERE user_id = $1 AND date = $2 AND (device_id = $3 OR $4 IN ('WEB_EXTENSION','BROWSER_EXTENSION','BROWSER'))
+		GROUP BY target_value
+	`, claims.UserID.String(), today, deviceIDStr, strings.ToUpper(plat))
+	if uErr == nil {
+		defer uRows.Close()
+		for uRows.Next() {
+			var tv string
+			var secs int
+			if err := uRows.Scan(&tv, &secs); err == nil {
+				usageByKey[normalizeAppTargetKey(tv)] += secs
+			}
+		}
+	}
+
+	items := []DeviceAppItem{}
+	seen := make(map[string]bool)
+
+	// 1. Add installed/running apps reported in device healthMetadata
+	if rawList, ok := meta["installedApps"].([]interface{}); ok {
+		for _, entry := range rawList {
+			m, ok := entry.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			pkg, _ := m["pkg"].(string)
+			label, _ := m["label"].(string)
+			if pkg == "" {
+				continue
+			}
+			key := normalizeAppTargetKey(pkg)
+			seen[key] = true
+			if label == "" {
+				label = pkg
+			}
+			isFg, _ := m["foreground"].(bool)
+			if fgPkg != "" && normalizeAppTargetKey(fgPkg) == key {
+				isFg = true
+			}
+			isBlk, _ := m["blocked"].(bool)
+			if localBlocked[key] {
+				isBlk = true
+			}
+			pol, hasPol := polByKey[key]
+			if !hasPol {
+				// Also check label alias match (e.g. policy for "youtube.com" or "youtube" vs "YouTube")
+				lblKey := normalizeAppTargetKey(label)
+				if p2, ok := polByKey[lblKey]; ok {
+					pol = p2
+					hasPol = true
+				} else if p2, ok := polByKey[lblKey+".com"]; ok {
+					pol = p2
+					hasPol = true
+				}
+			}
+			if hasPol && strings.ToUpper(pol.mode) != "ALLOW" {
+				isBlk = true
+			}
+			usedSec := usageByKey[key]
+			if usedSec == 0 {
+				if uMin, ok := m["usedMinutes"].(float64); ok && uMin > 0 {
+					usedSec = int(uMin) * 60
+				}
+			}
+			cat, _ := m["category"].(string)
+			if cat == "" {
+				cat = "Device App"
+			}
+			items = append(items, DeviceAppItem{
+				Name:         label,
+				Target:       pkg,
+				TargetType:   "APP",
+				Category:     cat,
+				UsedMinutes:  usedSec / 60,
+				UsedSeconds:  usedSec,
+				IsForeground: isFg,
+				IsBlocked:    isBlk,
+				PolicyID:     pol.id,
+				PolicyName:   pol.name,
+				LimitSeconds: pol.limitSec,
+			})
+		}
+	}
+
+	// 2. For Browser Extensions or devices without installedApps, surface active usage targets & assigned policies
+	isExt := strings.Contains(strings.ToUpper(plat), "EXTENSION") || strings.ToUpper(plat) == "BROWSER"
+	if isExt {
+		for key, secs := range usageByKey {
+			if seen[key] || key == "" {
+				continue
+			}
+			seen[key] = true
+			pol, hasPol := polByKey[key]
+			items = append(items, DeviceAppItem{
+				Name:         key,
+				Target:       key,
+				TargetType:   "WEBSITE",
+				Category:     "Browser Domain",
+				UsedMinutes:  secs / 60,
+				UsedSeconds:  secs,
+				IsForeground: normalizeAppTargetKey(activeTarget) == key,
+				IsBlocked:    hasPol && strings.ToUpper(pol.mode) != "ALLOW" && (pol.limitSec == 0 || secs >= pol.limitSec),
+				PolicyID:     pol.id,
+				PolicyName:   pol.name,
+				LimitSeconds: pol.limitSec,
+			})
+		}
+	}
+
+	// Ensure any explicit active foreground app or blocked/assigned target appears even if not yet in installedApps
+	if fgPkg != "" && !seen[normalizeAppTargetKey(fgPkg)] {
+		k := normalizeAppTargetKey(fgPkg)
+		seen[k] = true
+		pol := polByKey[k]
+		items = append(items, DeviceAppItem{
+			Name:         ifEmpty(fgLabel, fgPkg),
+			Target:       fgPkg,
+			TargetType:   "APP",
+			Category:     "Active Foreground App",
+			UsedSeconds:  usageByKey[k],
+			UsedMinutes:  usageByKey[k] / 60,
+			IsForeground: true,
+			IsBlocked:    localBlocked[k] || pol.id != "",
+			PolicyID:     pol.id,
+			PolicyName:   pol.name,
+			LimitSeconds: pol.limitSec,
+		})
+	}
+	for k, orig := range origByKey {
+		if seen[k] || orig.tType == "CATEGORY" {
+			continue
+		}
+		if !isExt && orig.tType == "WEBSITE" {
+			continue
+		}
+		pol := polByKey[k]
+		items = append(items, DeviceAppItem{
+			Name:         orig.tVal,
+			Target:       orig.tVal,
+			TargetType:   orig.tType,
+			Category:     "Policy Target",
+			IsBlocked:    strings.ToUpper(pol.mode) != "ALLOW",
+			PolicyID:     pol.id,
+			PolicyName:   pol.name,
+			LimitSeconds: pol.limitSec,
+		})
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].IsForeground != items[j].IsForeground {
+			return items[i].IsForeground
+		}
+		if items[i].IsBlocked != items[j].IsBlocked {
+			return items[i].IsBlocked
+		}
+		if items[i].UsedSeconds != items[j].UsedSeconds {
+			return items[i].UsedSeconds > items[j].UsedSeconds
+		}
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"deviceId":          deviceIDStr,
+		"deviceName":        devName,
+		"platform":          plat,
+		"activeTarget":      ifEmpty(fgLabel, activeTarget),
+		"foregroundPackage": fgPkg,
+		"apps":              items,
+	})
+}
+
+func ifEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+type DeviceAppActionRequest struct {
+	TargetValue  string `json:"targetValue"`
+	TargetType   string `json:"targetType"`
+	AppName      string `json:"appName"`
+	LimitSeconds int    `json:"limitSeconds"`
+}
+
+func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
+	reqID := requestid.FromContext(r.Context())
+	claims, ok := auth.GetUserClaims(r.Context())
+	if !ok {
+		apierror.Write(w, http.StatusUnauthorized, apierror.CodeAuthInvalid, "Unauthorized", reqID)
+		return
+	}
+	deviceIDStr := chi.URLParam(r, "id")
+	var req DeviceAppActionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierror.Write(w, http.StatusBadRequest, apierror.CodeValidationError, "Invalid request payload", reqID)
+		return
+	}
+	targetVal := strings.TrimSpace(req.TargetValue)
+	if targetVal == "" {
+		apierror.Write(w, http.StatusBadRequest, apierror.CodeValidationError, "targetValue required", reqID)
+		return
+	}
+	tType := strings.ToUpper(strings.TrimSpace(req.TargetType))
+	if tType == "" {
+		tType = "APP"
+	}
+	displayName := ifEmpty(req.AppName, targetVal)
+
+	if h.db == nil {
+		apierror.Write(w, http.StatusInternalServerError, apierror.CodeInternalError, "Database unavailable", reqID)
+		return
+	}
+
+	var devName string
+	if err := h.db.QueryRowContext(r.Context(), `SELECT device_name FROM devices WHERE id = $1 AND user_id = $2`, deviceIDStr, claims.UserID.String()).Scan(&devName); err != nil {
+		apierror.Write(w, http.StatusNotFound, apierror.CodeDeviceNotFound, "Device not found", reqID)
+		return
+	}
+
+	now := time.Now().UTC()
+	policyID := uuid.New().String()
+	polName := "Block " + displayName + " (" + devName + ")"
+	if req.LimitSeconds > 0 {
+		polName = displayName + " Cap (" + devName + ")"
+	}
+
+	// Remove any previous single-target policy scoped to this device for the same target
+	normTarget := normalizeAppTargetKey(targetVal)
+	oldRows, _ := h.db.QueryContext(r.Context(), `
+		SELECT p.id, pt.target_value
+		FROM policies p
+		JOIN policy_targets pt ON pt.policy_id = p.id
+		JOIN policy_assignments pa ON pa.policy_id = p.id
+		WHERE p.user_id = $1 AND pa.device_id = $2
+	`, claims.UserID.String(), deviceIDStr)
+	if oldRows != nil {
+		var delIDs []string
+		for oldRows.Next() {
+			var pid, tv string
+			if err := oldRows.Scan(&pid, &tv); err == nil && normalizeAppTargetKey(tv) == normTarget {
+				delIDs = append(delIDs, pid)
+			}
+		}
+		oldRows.Close()
+		for _, pid := range delIDs {
+			_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_assignments WHERE policy_id = $1`, pid)
+			_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_targets WHERE policy_id = $1`, pid)
+			_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policies WHERE id = $1`, pid)
+		}
+	}
+
+	_, err := h.db.ExecContext(r.Context(), `
+		INSERT INTO policies (id, user_id, name, limit_seconds, period, timezone, enforcement_mode, is_enabled, version, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'DAILY', 'UTC', 'BLOCK', 1, 1, $5, $5)
+	`, policyID, claims.UserID.String(), polName, req.LimitSeconds, now)
+	if err != nil {
+		apierror.Write(w, http.StatusInternalServerError, apierror.CodeInternalError, "Failed to create block policy", reqID)
+		return
+	}
+	_, _ = h.db.ExecContext(r.Context(), `
+		INSERT INTO policy_targets (id, policy_id, target_type, target_value) VALUES ($1, $2, $3, $4)
+	`, uuid.New().String(), policyID, tType, targetVal)
+	_, _ = h.db.ExecContext(r.Context(), `
+		INSERT INTO policy_assignments (policy_id, device_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+	`, policyID, deviceIDStr)
+	_, _ = h.db.ExecContext(r.Context(), `UPDATE devices SET policy_version = policy_version + 1 WHERE id = $1`, deviceIDStr)
+
+	if req.LimitSeconds == 0 && tType == "APP" {
+		cmdPayload, _ := json.Marshal(map[string]interface{}{
+			"target":      targetVal,
+			"targetValue": targetVal,
+			"reason":      "Blocked remotely from FocusGuard Command Center",
+		})
+		_, _ = h.db.ExecContext(r.Context(), `
+			INSERT INTO remote_commands (id, device_id, issued_by, command_type, payload, issued_at, expires_at, status)
+			VALUES ($1, $2, $3, 'STOP_APP', $4, $5, $6, 'DISPATCHED')
+		`, uuid.New().String(), deviceIDStr, claims.UserID.String(), string(cmdPayload), now, now.Add(15*time.Minute))
+	}
+
+	_, _ = h.db.ExecContext(r.Context(), `
+		INSERT INTO audit_logs (id, user_id, device_id, action, details, timestamp)
+		VALUES ($1, $2, $3, 'DEVICE_APP_BLOCKED', $4, CURRENT_TIMESTAMP)
+	`, uuid.New().String(), claims.UserID.String(), deviceIDStr, "Blocked "+displayName+" ("+targetVal+") on "+devName)
+
+	if h.wsHub != nil {
+		h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+			Event:   "POLICY_UPDATED",
+			Payload: map[string]interface{}{"policyId": policyID, "deviceId": deviceIDStr, "targetValue": targetVal},
+		})
+		if req.LimitSeconds == 0 && tType == "APP" {
+			h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+				Event:   "REMOTE_COMMAND",
+				Payload: map[string]interface{}{"deviceId": deviceIDStr, "commandType": "STOP_APP", "target": targetVal},
+			})
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"policyId": policyID,
+		"deviceId": deviceIDStr,
+		"target":   targetVal,
+	})
+}
+
+func (h *Handler) UnblockDeviceApp(w http.ResponseWriter, r *http.Request) {
+	reqID := requestid.FromContext(r.Context())
+	claims, ok := auth.GetUserClaims(r.Context())
+	if !ok {
+		apierror.Write(w, http.StatusUnauthorized, apierror.CodeAuthInvalid, "Unauthorized", reqID)
+		return
+	}
+	deviceIDStr := chi.URLParam(r, "id")
+	var req DeviceAppActionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierror.Write(w, http.StatusBadRequest, apierror.CodeValidationError, "Invalid request payload", reqID)
+		return
+	}
+	targetVal := strings.TrimSpace(req.TargetValue)
+	if targetVal == "" {
+		apierror.Write(w, http.StatusBadRequest, apierror.CodeValidationError, "targetValue required", reqID)
+		return
+	}
+	normTarget := normalizeAppTargetKey(targetVal)
+	normName := normalizeAppTargetKey(req.AppName)
+
+	if h.db != nil {
+		pRows, _ := h.db.QueryContext(r.Context(), `
+			SELECT p.id, pt.id, pt.target_value,
+			       (SELECT COUNT(*) FROM policy_assignments pa WHERE pa.policy_id = p.id) as assign_cnt,
+			       EXISTS (SELECT 1 FROM policy_assignments pa WHERE pa.policy_id = p.id AND pa.device_id = $2) as assigned_here,
+			       (SELECT COUNT(*) FROM policy_targets pt2 WHERE pt2.policy_id = p.id) as target_cnt
+			FROM policies p
+			JOIN policy_targets pt ON pt.policy_id = p.id
+			WHERE p.user_id = $1
+		`, claims.UserID.String(), deviceIDStr)
+		if pRows != nil {
+			var deletePolicies []string
+			var deleteTargets []string
+			for pRows.Next() {
+				var pid, tid, tv string
+				var assignCnt, targetCnt int
+				var assignedHere bool
+				if err := pRows.Scan(&pid, &tid, &tv, &assignCnt, &assignedHere, &targetCnt); err == nil {
+					ntv := normalizeAppTargetKey(tv)
+					matches := ntv == normTarget || (normName != "" && (ntv == normName || ntv == normName+".com"))
+					if matches && (assignedHere || assignCnt == 0) {
+						if targetCnt <= 1 {
+							deletePolicies = append(deletePolicies, pid)
+						} else if assignCnt == 0 {
+							deleteTargets = append(deleteTargets, tid)
+						}
+					}
+				}
+			}
+			pRows.Close()
+			for _, tid := range deleteTargets {
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_targets WHERE id = $1`, tid)
+			}
+			for _, pid := range deletePolicies {
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_assignments WHERE policy_id = $1`, pid)
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_targets WHERE policy_id = $1`, pid)
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policies WHERE id = $1`, pid)
+			}
+		}
+
+		// Also remove target from device's stored health_metadata.blockedApps so UI clears immediately
+		var metaJSON string
+		if err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(health_metadata, '{}') FROM devices WHERE id = $1 AND user_id = $2`, deviceIDStr, claims.UserID.String()).Scan(&metaJSON); err == nil {
+			var meta map[string]interface{}
+			if json.Unmarshal([]byte(metaJSON), &meta) == nil && meta != nil {
+				if arr, ok := meta["blockedApps"].([]interface{}); ok {
+					filtered := make([]string, 0, len(arr))
+					for _, v := range arr {
+						if s, ok := v.(string); ok && normalizeAppTargetKey(s) != normTarget {
+							filtered = append(filtered, s)
+						}
+					}
+					meta["blockedApps"] = filtered
+				}
+				if inst, ok := meta["installedApps"].([]interface{}); ok {
+					for _, entry := range inst {
+						if m, ok := entry.(map[string]interface{}); ok {
+							pkg, _ := m["pkg"].(string)
+							if normalizeAppTargetKey(pkg) == normTarget {
+								m["blocked"] = false
+							}
+						}
+					}
+				}
+				if b, err := json.Marshal(meta); err == nil {
+					_, _ = h.db.ExecContext(r.Context(), `UPDATE devices SET health_metadata = $1 WHERE id = $2`, string(b), deviceIDStr)
+				}
+			}
+		}
+
+		now := time.Now().UTC()
+		_, _ = h.db.ExecContext(r.Context(), `UPDATE devices SET policy_version = policy_version + 1 WHERE id = $1`, deviceIDStr)
+		cmdPayload, _ := json.Marshal(map[string]interface{}{
+			"target":      targetVal,
+			"targetValue": targetVal,
+			"reason":      "Unblocked remotely from FocusGuard Command Center",
+		})
+		_, _ = h.db.ExecContext(r.Context(), `
+			INSERT INTO remote_commands (id, device_id, issued_by, command_type, payload, issued_at, expires_at, status)
+			VALUES ($1, $2, $3, 'RESUME_APP', $4, $5, $6, 'DISPATCHED')
+		`, uuid.New().String(), deviceIDStr, claims.UserID.String(), string(cmdPayload), now, now.Add(15*time.Minute))
+
+		_, _ = h.db.ExecContext(r.Context(), `
+			INSERT INTO audit_logs (id, user_id, device_id, action, details, timestamp)
+			VALUES ($1, $2, $3, 'DEVICE_APP_UNBLOCKED', $4, CURRENT_TIMESTAMP)
+		`, uuid.New().String(), claims.UserID.String(), deviceIDStr, "Unblocked "+ifEmpty(req.AppName, targetVal))
+	}
+
+	if h.wsHub != nil {
+		h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+			Event:   "POLICY_DELETED",
+			Payload: map[string]interface{}{"deviceId": deviceIDStr, "targetValue": targetVal},
+		})
+		h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+			Event:   "REMOTE_COMMAND",
+			Payload: map[string]interface{}{"deviceId": deviceIDStr, "commandType": "RESUME_APP", "target": targetVal},
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"deviceId": deviceIDStr,
+		"target":   targetVal,
+	})
 }
 
 func (h *Handler) UpdateDevice(w http.ResponseWriter, r *http.Request) {

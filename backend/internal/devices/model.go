@@ -51,8 +51,9 @@ type Device struct {
 	AppVersion      string       `json:"appVersion"`
 	Role            string       `json:"role,omitempty"`
 	GroupName       string       `json:"groupName,omitempty"`
-	ActiveTarget    string       `json:"activeTarget,omitempty"`
-	Status          DeviceStatus `json:"status"`
+	ActiveTarget    string                 `json:"activeTarget,omitempty"`
+	HealthMetadata  map[string]interface{} `json:"healthMetadata,omitempty"`
+	Status          DeviceStatus           `json:"status"`
 	ProtectionState string       `json:"protectionState"`
 	PolicyVersion   int          `json:"policyVersion"`
 	LastSeenAt      time.Time    `json:"lastSeenAt"`

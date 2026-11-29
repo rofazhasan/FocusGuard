@@ -1,6 +1,8 @@
 package com.focusguard.app
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -98,11 +100,14 @@ object BackendMapper {
         val withoutPort = raw.substringBefore(":")
         ALIAS_TO_PACKAGES[withoutPort]?.let { return it }
 
-        // Direct Android package name heuristic (e.g., com.google.android.youtube)
-        if (targetType.equals("APP", ignoreCase = true) || withoutPort.startsWith("com.") || withoutPort.startsWith("org.")) {
-            if ('.' in withoutPort && !withoutPort.endsWith(".com") && !withoutPort.endsWith(".org") && !withoutPort.endsWith(".net")) {
-                return setOf(withoutPort)
-            }
+        // Direct Android package name heuristic (e.g., com.google.android.youtube, tv.twitch.android.app)
+        val isDomainTld = withoutPort.endsWith(".com") || withoutPort.endsWith(".org") ||
+            withoutPort.endsWith(".net") || withoutPort.endsWith(".io") || withoutPort.endsWith(".bd") || withoutPort.endsWith(".tv")
+        if (targetType.equals("APP", ignoreCase = true) && '.' in withoutPort && !isDomainTld) {
+            return setOf(withoutPort)
+        }
+        if ((withoutPort.startsWith("com.") || withoutPort.startsWith("org.")) && '.' in withoutPort && !isDomainTld) {
+            return setOf(withoutPort)
         }
         return emptySet()
     }
@@ -370,6 +375,66 @@ object FocusBackendClient {
             }
         }
 
+    @Volatile
+    private var cachedInstalledApps: List<Pair<String, String>> = emptyList()
+    @Volatile
+    private var cachedAppsAt: Long = 0L
+
+    private fun getInstalledAppsList(context: Context): List<Pair<String, String>> {
+        val now = System.currentTimeMillis()
+        if (cachedInstalledApps.isNotEmpty() && now - cachedAppsAt < 30_000L) {
+            return cachedInstalledApps
+        }
+        return runCatching {
+            val pm = context.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            @Suppress("DEPRECATION")
+            val resolved = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            val list = resolved
+                .map { it.activityInfo.applicationInfo }
+                .filter { it.packageName != context.packageName }
+                .distinctBy { it.packageName }
+                .map { info -> pm.getApplicationLabel(info).toString() to info.packageName }
+                .sortedBy { it.first.lowercase(Locale.US) }
+            cachedInstalledApps = list
+            cachedAppsAt = now
+            list
+        }.getOrDefault(cachedInstalledApps)
+    }
+
+    private fun buildHealthMetadata(context: Context): JSONObject {
+        val fgPkg = FocusPrefs.lastForegroundPackage(context)
+        val fgLabel = FocusPrefs.lastForegroundLabel(context)
+        val effectiveBlocked = FocusPrefs.effectiveBlockedApps(context)
+        val blockedArr = JSONArray().apply { effectiveBlocked.sorted().forEach { put(it) } }
+        val installed = getInstalledAppsList(context)
+        val appsArr = JSONArray()
+        installed
+            .sortedWith(
+                compareByDescending<Pair<String, String>> { it.second == fgPkg }
+                    .thenByDescending { it.second in effectiveBlocked }
+                    .thenBy { it.first.lowercase(Locale.US) }
+            )
+            .take(120)
+            .forEach { (label, pkg) ->
+                appsArr.put(
+                    JSONObject()
+                        .put("label", label)
+                        .put("pkg", pkg)
+                        .put("blocked", pkg in effectiveBlocked)
+                        .put("foreground", pkg == fgPkg)
+                )
+            }
+        val activeTarget = fgLabel.ifBlank { fgPkg }.ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
+        return JSONObject()
+            .put("activeTarget", activeTarget)
+            .put("foregroundPackage", fgPkg)
+            .put("foregroundLabel", fgLabel)
+            .put("accessibilityOn", FocusPrefs.isServiceEnabled(context))
+            .put("blockedApps", blockedArr)
+            .put("installedApps", appsArr)
+    }
+
     suspend fun syncAll(context: Context): SyncOutcome = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
         val deviceId = FocusPrefs.deviceId(context)
@@ -386,14 +451,15 @@ object FocusBackendClient {
             else -> "UNPROTECTED"
         }
 
-        val topApp = FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: ""
+        val topApp = FocusPrefs.lastForegroundLabel(context)
+            .ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
 
-        // 1. Heartbeat
+        // 1. Heartbeat (includes live foreground app & installed apps inventory)
         val hbPayload = JSONObject()
             .put("appVersion", "1.1")
             .put("policyVersion", FocusPrefs.policyVersion(context))
             .put("protectionState", stateLabel)
-            .put("healthMetadata", JSONObject().put("activeTarget", topApp).put("accessibilityOn", FocusPrefs.isServiceEnabled(context)))
+            .put("healthMetadata", buildHealthMetadata(context))
             .put("timestamp", isoNow())
         val hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
         if (hbResp == null || hbResp.code !in 200..299) {
@@ -443,6 +509,7 @@ object FocusBackendClient {
                         val mapped = BackendMapper.mapTargetToPackages("APP", cmd.target)
                         if (mapped.isNotEmpty()) {
                             FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) - mapped)
+                            FocusPrefs.setBlockedApps(context, FocusPrefs.blockedApps(context) - mapped)
                         }
                     }
                     "START_FOCUS" -> {

@@ -294,6 +294,9 @@ func main() {
 		r.Get("/api/v1/devices", devicesHandler.ListDevices)
 		r.Patch("/api/v1/devices/{id}", devicesHandler.UpdateDevice)
 		r.Post("/api/v1/devices/{id}/revoke", devicesHandler.RevokeDevice)
+		r.Get("/api/v1/devices/{id}/apps", devicesHandler.GetDeviceApps)
+		r.Post("/api/v1/devices/{id}/apps/block", devicesHandler.BlockDeviceApp)
+		r.Post("/api/v1/devices/{id}/apps/unblock", devicesHandler.UnblockDeviceApp)
 
 		// Pairing Management (Owner)
 		r.Post("/api/v1/pairing/sessions", pairingHandler.CreateSession)
