@@ -1,7 +1,20 @@
 const http = require('http');
 const net = require('net');
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
+
+function getLanIPv4() {
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const iface of nets[name] || []) {
+      if (iface.family === 'IPv4' && !iface.internal) {
+        return iface.address;
+      }
+    }
+  }
+  return '127.0.0.1';
+}
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
 const API_HOST = process.env.API_HOST || '127.0.0.1';
@@ -56,6 +69,15 @@ function proxyHttpRequest(req, res) {
 
 const server = http.createServer((req, res) => {
   const rawUrl = req.url || '/';
+
+  if (rawUrl === '/api/lan-info') {
+    const ip = getLanIPv4();
+    const lanOrigin = `http://${ip}:${PORT}`;
+    applySecurityHeaders(res);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify({ ip, port: PORT, lanOrigin, apiUrl: `${lanOrigin}/api/v1` }));
+    return;
+  }
 
   // Reverse-proxy REST API & Health checks so single-origin and LAN devices work seamlessly
   if (rawUrl.startsWith('/api/') || rawUrl === '/health' || rawUrl === '/ready') {

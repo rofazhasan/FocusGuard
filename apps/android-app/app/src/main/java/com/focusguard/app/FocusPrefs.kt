@@ -191,8 +191,10 @@ object FocusPrefs {
 
     // ---- backend fleet sync ---------------------------------------------------------------
 
+    const val DEFAULT_BACKEND_URL = "http://192.168.1.102:3001/api/v1"
+
     fun backendUrl(context: Context): String =
-        prefs(context).getString(KEY_BACKEND_URL, "http://10.0.2.2:8080/api/v1") ?: "http://10.0.2.2:8080/api/v1"
+        prefs(context).getString(KEY_BACKEND_URL, DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL
 
     fun setBackendUrl(context: Context, url: String) {
         prefs(context).edit().putString(KEY_BACKEND_URL, url).apply()

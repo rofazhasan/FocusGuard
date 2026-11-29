@@ -167,13 +167,58 @@ object BackendMapper {
  */
 object FocusBackendClient {
 
-    private const val CONNECT_TIMEOUT_MS = 6000
+    private const val CONNECT_TIMEOUT_MS = 3500
     private const val READ_TIMEOUT_MS = 8000
 
-    private fun normalizeBaseUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim().trimEnd('/')
+    private val FALLBACK_URLS = listOf(
+        "http://192.168.1.102:3001/api/v1",
+        "http://192.168.1.102:8080/api/v1",
+        "http://127.0.0.1:3001/api/v1",
+        "http://127.0.0.1:8080/api/v1",
+        "http://10.0.2.2:3001/api/v1",
+        "http://10.0.2.2:8080/api/v1"
+    )
+
+    fun normalizeBaseUrl(rawUrl: String): String {
+        var trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return FocusPrefs.DEFAULT_BACKEND_URL
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed = "http://$trimmed"
+        }
+        trimmed = trimmed.substringBefore("?").substringBefore("#").trimEnd('/')
+        if (trimmed.endsWith("/companion.html")) {
+            trimmed = trimmed.removeSuffix("/companion.html")
+        }
+        // If user entered bare host/IP without port (e.g. 192.168.1.102), default to proxy port 3001
+        val afterScheme = trimmed.substringAfter("://")
+        val hostPart = afterScheme.substringBefore("/")
+        if (!hostPart.contains(":")) {
+            val rest = if ('/' in afterScheme) "/" + afterScheme.substringAfter("/") else ""
+            trimmed = trimmed.substringBefore("://") + "://" + hostPart + ":3001" + rest
+        }
         return if (trimmed.endsWith("/api/v1")) trimmed else "$trimmed/api/v1"
     }
+
+    fun normalizePairingCode(rawCode: String): String {
+        val clean = rawCode.trim().uppercase(Locale.US).replace(" ", "").replace("_", "")
+        return when {
+            clean.isEmpty() -> ""
+            clean.startsWith("FG-") -> clean
+            clean.startsWith("FG") -> "FG-" + clean.removePrefix("FG")
+            else -> "FG-$clean"
+        }
+    }
+
+    private fun extractErrorMessage(body: String): String = runCatching {
+        val obj = JSONObject(body)
+        val errObj = obj.optJSONObject("error")
+        when {
+            errObj != null -> errObj.optString("message", body)
+            obj.has("message") -> obj.optString("message", body)
+            obj.has("error") -> obj.optString("error", body)
+            else -> body
+        }
+    }.getOrDefault(body)
 
     private fun isoNow(): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
@@ -214,33 +259,50 @@ object FocusBackendClient {
 
     suspend fun pairWithCode(context: Context, rawUrl: String, pairingCode: String, deviceName: String): PairOutcome =
         withContext(Dispatchers.IO) {
-            val base = normalizeBaseUrl(rawUrl)
-            val cleanCode = pairingCode.trim().uppercase(Locale.US)
+            val primaryBase = normalizeBaseUrl(rawUrl)
+            val cleanCode = normalizePairingCode(pairingCode)
             if (cleanCode.isBlank()) {
                 return@withContext PairOutcome(ok = false, message = "Enter a pairing code from the Web Dashboard.")
             }
 
-            FocusPrefs.setBackendUrl(context, base)
-            FocusPrefs.setDeviceName(context, deviceName.ifBlank { "FocusGuard Android" })
+            val cleanDeviceName = deviceName.ifBlank { "FocusGuard Android" }
+            FocusPrefs.setDeviceName(context, cleanDeviceName)
 
             val payload = JSONObject()
                 .put("pairingCode", cleanCode)
-                .put("deviceName", FocusPrefs.deviceName(context))
+                .put("deviceName", cleanDeviceName)
                 .put("platform", "ANDROID")
                 .put("clientType", "ANDROID_APP")
                 .put("appVersion", "1.1")
                 .put("keyAlgorithm", "Ed25519")
-                .put("publicKey", "ed25519-android-${FocusPrefs.deviceName(context).hashCode()}")
+                .put("publicKey", "ed25519-android-${cleanDeviceName.hashCode()}")
 
-            val resp = try {
-                request("POST", "$base/pairing/request", payload.toString())
-            } catch (e: Exception) {
-                return@withContext PairOutcome(ok = false, message = "Connection failed: ${e.message ?: "network error"}")
+            val candidates = (listOf(primaryBase) + FALLBACK_URLS).distinct()
+            var activeBase = primaryBase
+            var resp: HttpResp? = null
+            var lastNetworkError: String? = null
+
+            for (candidate in candidates) {
+                try {
+                    resp = request("POST", "$candidate/pairing/request", payload.toString())
+                    activeBase = candidate
+                    break
+                } catch (e: Exception) {
+                    lastNetworkError = "${candidate}: ${e.message ?: "unreachable"}"
+                }
             }
 
+            if (resp == null) {
+                return@withContext PairOutcome(
+                    ok = false,
+                    message = "Cannot reach FocusGuard server. Check Wi-Fi & Backend URL ($primaryBase). Last error: ${lastNetworkError ?: "network error"}"
+                )
+            }
+
+            FocusPrefs.setBackendUrl(context, activeBase)
+
             if (resp.code !in 200..299) {
-                val err = runCatching { JSONObject(resp.body).optString("message", JSONObject(resp.body).optString("error", resp.body)) }
-                    .getOrDefault(resp.body)
+                val err = extractErrorMessage(resp.body)
                 return@withContext PairOutcome(ok = false, message = "Pairing rejected (${resp.code}): $err")
             }
 
@@ -251,9 +313,9 @@ object FocusBackendClient {
                 return@withContext PairOutcome(ok = false, message = "Missing pairing session ID from backend.")
             }
 
-            // Poll briefly in case owner approves immediately from Command Center.
-            repeat(8) {
-                val polled = pollSessionStatus(context, base, sessionId)
+            // Poll up to 30s so user has plenty of time to click Approve in the Web Dashboard.
+            repeat(30) {
+                val polled = pollSessionStatus(context, activeBase, sessionId)
                 if (polled.ok && polled.deviceToken.isNotBlank()) return@withContext polled
                 if (polled.status == "REJECTED" || polled.status == "EXPIRED") return@withContext polled
                 delay(1000L)
@@ -263,7 +325,7 @@ object FocusBackendClient {
                 ok = true,
                 sessionId = sessionId,
                 status = "PENDING_APPROVAL",
-                message = "Requested! Approve in Web Dashboard, then tap Check Approval."
+                message = "Request sent to $activeBase! Click Approve in Web Dashboard, then tap Check Approval."
             )
         }
 

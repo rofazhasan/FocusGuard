@@ -1777,6 +1777,18 @@ window.closePairingModal = function () {
 
 window.generateNewPairingCode = async function () {
   try {
+    let lanOrigin = window.location.origin;
+    try {
+      const lanRes = await fetch("/api/lan-info");
+      if (lanRes.ok) {
+        const lanData = await lanRes.json();
+        lanOrigin = lanData.lanOrigin || lanOrigin;
+        state.currentLanApiUrl = lanData.apiUrl || `${lanOrigin}/api/v1`;
+        const lanEl = document.getElementById("modal-lan-url");
+        if (lanEl) lanEl.textContent = state.currentLanApiUrl;
+      }
+    } catch (_) { }
+
     const res = await apiFetch("/pairing/sessions", { method: "POST" });
     if (res.ok) {
       const data = await res.json();
@@ -1784,13 +1796,19 @@ window.generateNewPairingCode = async function () {
       state.currentPairingSessionId = data.sessionId;
       document.getElementById("modal-pairing-code").textContent = data.pairingCode;
       const qrBox = document.getElementById("modal-qr-box");
-      const companionUrl = `${window.location.origin}/companion.html?code=${encodeURIComponent(data.pairingCode)}`;
+      const companionUrl = `${lanOrigin}/companion.html?code=${encodeURIComponent(data.pairingCode)}`;
       if (qrBox) qrBox.innerHTML = renderVisualMatrixSVG(companionUrl);
       startPairingTimer(data.expiresInSec || data.expiresInSeconds || 300);
     }
   } catch (_) {
     showToast("Failed generating pairing session", "alert");
   }
+};
+
+window.copyLanUrl = function () {
+  const u = state.currentLanApiUrl || `${window.location.origin}/api/v1`;
+  navigator.clipboard?.writeText(u);
+  showToast(`Copied Server URL: ${u}`, "success");
 };
 
 window.copyPairingCode = function () {

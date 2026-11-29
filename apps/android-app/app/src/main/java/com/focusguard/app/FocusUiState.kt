@@ -35,7 +35,7 @@ class FocusUiState(private val context: Context) {
         private set
     var schedules by mutableStateOf<List<Schedule>>(emptyList())
         private set
-    var backendUrl by mutableStateOf("http://10.0.2.2:8080/api/v1")
+    var backendUrl by mutableStateOf(FocusPrefs.DEFAULT_BACKEND_URL)
         private set
     var deviceName by mutableStateOf("")
         private set

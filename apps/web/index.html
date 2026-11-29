@@ -663,10 +663,14 @@
             <span class="pairing-code-digits" id="modal-pairing-code" onclick="window.copyPairingCode()"
               style="cursor: pointer;" title="Click to copy">FG-······</span>
             <span class="pairing-code-timer" id="modal-pairing-timer">Generating secure session...</span>
-            <div style="display: flex; gap: 8px; margin-top: 8px;">
+            <div style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap;">
               <button class="btn btn-xs btn-secondary" onclick="window.copyPairingCode()">📋 Copy Code</button>
+              <button class="btn btn-xs btn-secondary" onclick="window.copyLanUrl()">🌐 Copy Server URL</button>
               <button class="btn btn-xs btn-primary" onclick="window.openCompanionWithCurrentCode()">🚀 Open Companion
                 With Code</button>
+            </div>
+            <div style="margin-top: 8px; font-size: 11px; color: var(--text-secondary);">
+              Android API URL: <code id="modal-lan-url" style="color: var(--accent-cyan);">Detecting LAN IP...</code>
             </div>
           </div>
           <div class="qr-box" id="modal-qr-box" title="Scan on Phone/Tablet on same Wi-Fi"></div>

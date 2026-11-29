@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -129,9 +130,24 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                             value = serverUrl,
                             onValueChange = { serverUrl = it },
                             label = { Text("Backend API URL") },
+                            placeholder = { Text(FocusPrefs.DEFAULT_BACKEND_URL) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AssistChip(
+                                onClick = { serverUrl = "http://192.168.1.102:3001/api/v1" },
+                                label = { Text("Wi-Fi LAN") }
+                            )
+                            AssistChip(
+                                onClick = { serverUrl = "http://127.0.0.1:3001/api/v1" },
+                                label = { Text("USB ADB") }
+                            )
+                            AssistChip(
+                                onClick = { serverUrl = "http://10.0.2.2:3001/api/v1" },
+                                label = { Text("Emulator") }
+                            )
+                        }
                         OutlinedTextField(
                             value = deviceName,
                             onValueChange = { deviceName = it },
