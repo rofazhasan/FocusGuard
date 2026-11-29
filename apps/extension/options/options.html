@@ -46,6 +46,15 @@
       Showing locally synchronized policies enforced by this browser extension node.
     </p>
 
+    <div class="policy-item" style="flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 16px;">
+      <div style="font-weight: 700; font-size: 13px;">FocusGuard Backend URL (for Teammate / LAN Testing)</div>
+      <div style="display: flex; gap: 8px;">
+        <input id="input-server-origin" type="text" placeholder="http://localhost:8080" style="flex: 1; background: #0f172a; border: 1px solid rgba(148,163,184,0.3); color: #fff; border-radius: 8px; padding: 8px 10px; font-family: 'JetBrains Mono', monospace; font-size: 12px;" />
+        <button class="btn btn-primary" id="btn-save-origin" style="padding: 8px 14px;">Save URL</button>
+      </div>
+      <div id="origin-status" style="font-size: 11px; color: #94a3b8;">Default: http://localhost:8080 (teammate on LAN: use host Mac IP e.g. http://192.168.x.x:8080)</div>
+    </div>
+
     <div class="policy-list" id="policies-container">
       <div class="policy-item">
         <div>

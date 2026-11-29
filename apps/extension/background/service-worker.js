@@ -14,8 +14,34 @@ importScripts(
   '../policy/policy-engine.js'
 );
 
-const API_BASE = 'http://localhost:8080/api/v1';
-const WS_URL = 'ws://localhost:8080/ws';
+let SERVER_ORIGIN = 'http://localhost:8080';
+let API_BASE = `${SERVER_ORIGIN}/api/v1`;
+let WS_URL = 'ws://localhost:8080/ws';
+
+function applyServerOrigin(rawOrigin) {
+  const clean = (rawOrigin || 'http://localhost:8080').trim().replace(/\/+$/, '');
+  if (!clean) return;
+  SERVER_ORIGIN = clean;
+  API_BASE = `${clean}/api/v1`;
+  WS_URL = `${clean.replace(/^http/i, 'ws')}/ws`;
+}
+
+if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+  chrome.storage.local.get(['fg_server_origin'], (res) => {
+    if (res && res.fg_server_origin) applyServerOrigin(res.fg_server_origin);
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.fg_server_origin) {
+      applyServerOrigin(changes.fg_server_origin.newValue);
+      if (wsConnection) {
+        try { wsConnection.close(); } catch (_) {}
+        wsConnection = null;
+      }
+      connectWebSocket();
+      syncPoliciesFromCloud();
+    }
+  });
+}
 
 const policyCache = new PolicyCache();
 const policyEngine = new ExtensionPolicyEngine(DomainMatcher);

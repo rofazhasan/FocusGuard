@@ -159,11 +159,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   document.getElementById('btn-open-dashboard').addEventListener('click', () => {
-    const dashboardUrl = 'http://localhost:3001';
-    if (typeof chrome !== 'undefined' && chrome.tabs) {
-      chrome.tabs.create({ url: dashboardUrl });
+    const openDash = (origin) => {
+      let dashboardUrl = 'http://localhost:3001';
+      try {
+        if (origin) {
+          const u = new URL(origin);
+          dashboardUrl = `${u.protocol}//${u.hostname}:3001`;
+        }
+      } catch (_) {}
+      if (typeof chrome !== 'undefined' && chrome.tabs) {
+        chrome.tabs.create({ url: dashboardUrl });
+      } else {
+        window.open(dashboardUrl, '_blank');
+      }
+    };
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(['fg_server_origin'], (res) => openDash(res?.fg_server_origin));
     } else {
-      window.open(dashboardUrl, '_blank');
+      openDash(null);
     }
   });
 });

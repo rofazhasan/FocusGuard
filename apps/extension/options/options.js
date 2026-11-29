@@ -4,6 +4,28 @@
 
 document.addEventListener('DOMContentLoaded', async () => {
   const container = document.getElementById('policies-container');
+  const originInput = document.getElementById('input-server-origin');
+  const originStatus = document.getElementById('origin-status');
+  let currentOrigin = 'http://localhost:8080';
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.get(['fg_server_origin'], (res) => {
+      if (res && res.fg_server_origin) currentOrigin = res.fg_server_origin;
+      if (originInput) originInput.value = currentOrigin;
+    });
+  } else if (originInput) {
+    originInput.value = currentOrigin;
+  }
+
+  document.getElementById('btn-save-origin')?.addEventListener('click', () => {
+    const val = (originInput?.value || 'http://localhost:8080').trim().replace(/\/+$/, '');
+    currentOrigin = val || 'http://localhost:8080';
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ fg_server_origin: currentOrigin }, () => {
+        if (originStatus) originStatus.textContent = `✓ Saved backend: ${currentOrigin} (Extension reconnecting...)`;
+      });
+    }
+  });
 
   async function loadPolicies() {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -36,7 +58,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('btn-sync-now').addEventListener('click', async () => {
     try {
-      const resp = await fetch('http://localhost:8080/api/v1/policies');
+      const resp = await fetch(`${currentOrigin}/api/v1/policies`);
       if (resp.ok) {
         const policies = await resp.json();
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -52,6 +74,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.getElementById('btn-open-web').addEventListener('click', () => {
-    window.open('http://localhost:3000', '_blank');
+    let dash = 'http://localhost:3001';
+    try {
+      const u = new URL(currentOrigin);
+      dash = `${u.protocol}//${u.hostname}:3001`;
+    } catch (_) {}
+    window.open(dash, '_blank');
   });
 });
