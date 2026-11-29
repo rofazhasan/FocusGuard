@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -33,6 +34,7 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Collections
@@ -315,25 +317,111 @@ object FocusBackendClient {
         }.start()
     }
 
-    private val FALLBACK_URLS = listOf(
+    private val LOCAL_FALLBACK_URLS = listOf(
         "http://127.0.0.1:3001/api/v1",
-        "http://10.0.2.2:3001/api/v1",
-        "http://10.0.2.2:8080/api/v1",
         "http://127.0.0.1:8080/api/v1"
     )
 
-    private fun checkHealth(baseUrl: String, timeoutMs: Int = 550): Boolean {
+    private val EMULATOR_FALLBACK_URLS = listOf(
+        "http://10.0.2.2:3001/api/v1",
+        "http://10.0.2.2:8080/api/v1"
+    )
+
+    private fun isEmulator(): Boolean {
+        return Build.FINGERPRINT.startsWith("generic") ||
+            Build.FINGERPRINT.startsWith("unknown") ||
+            Build.MODEL.contains("google_sdk") ||
+            Build.MODEL.contains("Emulator") ||
+            Build.MODEL.contains("Android SDK built for x86") ||
+            Build.MANUFACTURER.contains("Genymotion") ||
+            (Build.BRAND.startsWith("generic") && Build.DEVICE.startsWith("generic")) ||
+            "google_sdk" == Build.PRODUCT ||
+            Build.HARDWARE.contains("ranchu") ||
+            Build.HARDWARE.contains("goldfish")
+    }
+
+    private fun isPrivateOrLocalUrl(urlStr: String): Boolean {
+        val host = runCatching { URL(urlStr).host.lowercase(Locale.US) }.getOrDefault("")
+        if (host.isBlank()) return false
+        if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host.endsWith(".local")) return true
+        if (host.startsWith("192.168.") || host.startsWith("10.")) return true
+        if (host.startsWith("172.")) {
+            val second = host.removePrefix("172.").substringBefore('.').toIntOrNull() ?: -1
+            if (second in 16..31) return true
+        }
+        return false
+    }
+
+    /**
+     * Returns an active Wi-Fi or Ethernet Network even when Cellular is the system's default activeNetwork.
+     */
+    @Suppress("DEPRECATION")
+    fun findLanNetwork(context: Context): Network? {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+            val active = cm.activeNetwork
+            val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+            if (active != null && activeCaps != null &&
+                (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            ) {
+                return active
+            }
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                ) {
+                    return net
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun openHttpConnection(context: Context?, urlStr: String): HttpURLConnection {
+        val url = URL(urlStr)
+        if (context != null && isPrivateOrLocalUrl(urlStr)) {
+            val lanNet = findLanNetwork(context)
+            if (lanNet != null) {
+                val conn = runCatching { lanNet.openConnection(url) as? HttpURLConnection }.getOrNull()
+                if (conn != null) return conn
+            }
+        }
+        return url.openConnection() as HttpURLConnection
+    }
+
+    private fun isFocusGuardHealthResponse(code: Int, body: String): Boolean {
+        if (code !in 200..299) return false
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return true
+        return runCatching {
+            val obj = JSONObject(trimmed)
+            obj.optString("status").equals("UP", ignoreCase = true) ||
+                obj.optString("status").equals("READY", ignoreCase = true) ||
+                obj.optString("service").equals("focusguard", ignoreCase = true) ||
+                obj.has("version")
+        }.getOrDefault(false)
+    }
+
+    private fun checkHealth(baseUrl: String, timeoutMs: Int = 550, context: Context? = null, singleShotRoot: Boolean = false): Boolean {
         val clean = normalizeBaseUrl(baseUrl).trimEnd('/')
         val rootHealth = clean.removeSuffix("/api/v1") + "/health"
-        for (url in listOf("$clean/health", rootHealth)) {
+        val urls = if (singleShotRoot) listOf(rootHealth) else listOf(rootHealth, "$clean/health")
+        for (url in urls) {
             val ok = runCatching {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                val conn = openHttpConnection(context, url).apply {
                     requestMethod = "GET"
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
+                    setRequestProperty("Accept", "application/json")
                 }
                 try {
-                    conn.responseCode in 200..299
+                    val code = conn.responseCode
+                    val body = if (code in 200..299) {
+                        conn.inputStream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
+                    } else ""
+                    isFocusGuardHealthResponse(code, body)
                 } finally {
                     conn.disconnect()
                 }
@@ -343,7 +431,45 @@ object FocusBackendClient {
         return false
     }
 
+    private fun isCellularOrVirtualInterface(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower.startsWith("rmnet") ||
+            lower.startsWith("ccmni") ||
+            lower.startsWith("pdp") ||
+            lower.startsWith("wwan") ||
+            lower.startsWith("tun") ||
+            lower.startsWith("tap") ||
+            lower.startsWith("utun") ||
+            lower.startsWith("veth") ||
+            lower.startsWith("dummy")
+    }
+
+    private fun lanInterfaceScore(name: String, ip: String): Int {
+        var score = 0
+        val lower = name.lowercase(Locale.US)
+        if (lower.startsWith("wlan") || lower.startsWith("wl") || lower.startsWith("ap")) score += 50
+        else if (lower.startsWith("eth") || lower.startsWith("en")) score += 40
+        else if (lower.startsWith("rndis") || lower.startsWith("usb")) score += 30
+        if (ip.startsWith("192.168.")) score += 30
+        else if (ip.startsWith("10.")) score += 20
+        else if (ip.startsWith("172.")) score += 15
+        return score
+    }
+
+    @Suppress("DEPRECATION")
     private fun isLocalOrWifiTransportActive(context: Context): Boolean {
+        if (findLanNetwork(context) != null) return true
+        val hasLocalIf = runCatching {
+            Collections.list(NetworkInterface.getNetworkInterfaces()).any { iface ->
+                iface.isUp && !iface.isLoopback && !isCellularOrVirtualInterface(iface.name) &&
+                    iface.interfaceAddresses.any { ia ->
+                        val v4 = ia.address as? Inet4Address ?: return@any false
+                        val ip = v4.hostAddress ?: return@any false
+                        !ip.startsWith("127.") && !ip.startsWith("169.254.")
+                    }
+            }
+        }.getOrDefault(false)
+        if (hasLocalIf) return true
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
             val net = cm.activeNetwork ?: return true
@@ -357,7 +483,7 @@ object FocusBackendClient {
     /**
      * Resolves the best active endpoint with strict priority:
      * 1. PRIMARY: Same-network LAN / Wi-Fi endpoint (low latency local router)
-     * 2. PRIMARY REDISCOVERY: UDP LAN broadcast if on Wi-Fi and stored LAN IP changed
+     * 2. PRIMARY REDISCOVERY: UDP LAN broadcast + fast /24 subnet scan if on Wi-Fi and stored LAN IP changed
      * 3. SECONDARY FALLBACK: Cross-network HTTPS/relay endpoint (for mobile data / external Wi-Fi)
      */
     fun resolveBestEndpoint(context: Context): Pair<String, String>? {
@@ -367,7 +493,7 @@ object FocusBackendClient {
             if (current.startsWith("https://", ignoreCase = true)) "" else current
         }
 
-        if (onLan && lanCandidate.isNotBlank() && checkHealth(lanCandidate, 950)) {
+        if (onLan && lanCandidate.isNotBlank() && checkHealth(lanCandidate, 950, context)) {
             return normalizeBaseUrl(lanCandidate) to "LAN_PRIMARY"
         }
 
@@ -382,7 +508,7 @@ object FocusBackendClient {
         val remoteCandidate = FocusPrefs.remoteBackendUrl(context).trim()
         if (remoteCandidate.isNotBlank()) {
             val cleanRemote = normalizeBaseUrl(remoteCandidate)
-            if (checkHealth(cleanRemote, 2400)) {
+            if (checkHealth(cleanRemote, 2400, context)) {
                 return cleanRemote to "REMOTE_FALLBACK"
             }
         }
@@ -392,12 +518,28 @@ object FocusBackendClient {
     private fun refreshNetworkConfigFromServer(context: Context, activeBaseUrl: String) {
         runCatching {
             val root = activeBaseUrl.trimEnd('/').removeSuffix("/api/v1")
-            val resp = request("GET", "$root/api/lan-info")
+            val resp = request("GET", "$root/api/lan-info", context = context)
             if (resp.code in 200..299 && resp.body.isNotBlank()) {
                 val obj = JSONObject(resp.body)
+                val candidates = LinkedHashSet<String>()
+                val lanUrlsArr = obj.optJSONArray("lanUrls")
+                if (lanUrlsArr != null) {
+                    for (i in 0 until lanUrlsArr.length()) {
+                        val u = lanUrlsArr.optString(i, "").trim()
+                        if (u.isNotBlank() && !u.contains("127.0.0.1")) {
+                            candidates.add(normalizeBaseUrl(u))
+                        }
+                    }
+                }
                 val lanApi = obj.optString("apiUrl", "").trim()
                 if (lanApi.isNotBlank() && !lanApi.contains("127.0.0.1")) {
-                    FocusPrefs.setLanBackendUrl(context, normalizeBaseUrl(lanApi))
+                    candidates.add(normalizeBaseUrl(lanApi))
+                }
+                for (candidate in candidates) {
+                    if (checkHealth(candidate, 550, context, singleShotRoot = true)) {
+                        FocusPrefs.setLanBackendUrl(context, candidate)
+                        break
+                    }
                 }
                 val remoteApi = obj.optString("remoteApiUrl", "").trim()
                 if (remoteApi.isNotBlank()) {
@@ -407,127 +549,196 @@ object FocusBackendClient {
         }
     }
 
+    private fun computeDirectedBroadcast(address: Inet4Address, prefixLen: Short): InetAddress? {
+        if (prefixLen !in 1..30) return null
+        return runCatching {
+            val bytes = address.address
+            val ipInt = ((bytes[0].toInt() and 0xFF) shl 24) or
+                ((bytes[1].toInt() and 0xFF) shl 16) or
+                ((bytes[2].toInt() and 0xFF) shl 8) or
+                (bytes[3].toInt() and 0xFF)
+            val mask = if (prefixLen.toInt() == 0) 0 else (-1 shl (32 - prefixLen.toInt()))
+            val bcast = ipInt or mask.inv()
+            val out = byteArrayOf(
+                ((bcast ushr 24) and 0xFF).toByte(),
+                ((bcast ushr 16) and 0xFF).toByte(),
+                ((bcast ushr 8) and 0xFF).toByte(),
+                (bcast and 0xFF).toByte()
+            )
+            InetAddress.getByAddress(out)
+        }.getOrNull()
+    }
+
     /**
-     * Automatically finds the FocusGuard Mac backend on the same Wi-Fi/LAN or USB/emulator bridge
+     * Automatically finds the FocusGuard backend on the same Wi-Fi/LAN or USB/emulator bridge
      * without requiring the user to copy/paste any Server URL or IP address.
      */
     fun discoverBackendUrl(context: Context, skipStoredUrl: Boolean = false): String? {
         // 1. Check stored URL first unless explicitly recovering from connection loss
         if (!skipStoredUrl) {
-            val stored = FocusPrefs.backendUrl(context).trim()
-            if (stored.isNotBlank() && checkHealth(stored, 700)) {
-                return normalizeBaseUrl(stored)
+            val candidates = linkedSetOf(
+                FocusPrefs.lanBackendUrl(context).trim(),
+                FocusPrefs.backendUrl(context).trim()
+            ).filter { it.isNotBlank() && !it.startsWith("https://", ignoreCase = true) }
+            for (stored in candidates) {
+                if (checkHealth(stored, 650, context, singleShotRoot = true)) {
+                    val norm = normalizeBaseUrl(stored)
+                    FocusPrefs.setBackendUrl(context, norm)
+                    FocusPrefs.setLanBackendUrl(context, norm)
+                    return norm
+                }
             }
         }
 
-        // 2. UDP broadcast / directed subnet broadcast on port 38491
+        val lanNetwork = findLanNetwork(context)
+
+        // 2. UDP broadcast / directed subnet broadcast on port 38491 (with MulticastLock + Wi-Fi network bind)
         val udpCandidates = LinkedHashSet<String>()
-        runCatching {
-            DatagramSocket().use { socket ->
-                socket.broadcast = true
-                socket.soTimeout = 350
-                val probeBytes = "FOCUSGUARD_DISCOVER".toByteArray(Charsets.UTF_8)
-                val destAddrs = LinkedHashSet<InetAddress>()
-                runCatching { destAddrs.add(InetAddress.getByName("255.255.255.255")) }
-                runCatching { destAddrs.add(InetAddress.getByName("10.0.2.2")) }
-                runCatching { destAddrs.add(InetAddress.getByName("127.0.0.1")) }
-                val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-                for (iface in ifaces) {
-                    if (!iface.isUp || iface.isLoopback) continue
-                    for (ia in iface.interfaceAddresses) {
-                        ia.broadcast?.let { destAddrs.add(it) }
-                    }
-                }
-                for (addr in destAddrs) {
-                    runCatching {
-                        socket.send(DatagramPacket(probeBytes, probeBytes.size, addr, LAN_DISCOVERY_UDP_PORT))
-                    }
-                }
-                val deadline = System.currentTimeMillis() + 750L
-                val buf = ByteArray(1536)
-                while (System.currentTimeMillis() < deadline) {
-                    val pkt = DatagramPacket(buf, buf.size)
-                    try {
-                        socket.receive(pkt)
-                        val body = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
-                        val obj = JSONObject(body)
-                        if (obj.optString("service") == "focusguard") {
-                            val arr = obj.optJSONArray("urls")
-                            if (arr != null) {
-                                for (i in 0 until arr.length()) {
-                                    val u = arr.optString(i, "")
-                                    if (u.isNotBlank()) udpCandidates.add(normalizeBaseUrl(u))
-                                }
+        val wifiMgr = runCatching {
+            context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        }.getOrNull()
+        val mLock = runCatching {
+            wifiMgr?.createMulticastLock("FocusGuardDiscovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+        try {
+            runCatching {
+                DatagramSocket().use { socket ->
+                    lanNetwork?.let { runCatching { it.bindSocket(socket) } }
+                    socket.broadcast = true
+                    socket.soTimeout = 300
+                    val probeBytes = "FOCUSGUARD_DISCOVER".toByteArray(Charsets.UTF_8)
+                    val destAddrs = LinkedHashSet<InetAddress>()
+                    val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+                    for (iface in ifaces) {
+                        if (!iface.isUp || iface.isLoopback || isCellularOrVirtualInterface(iface.name)) continue
+                        for (ia in iface.interfaceAddresses) {
+                            ia.broadcast?.let { destAddrs.add(it) }
+                            val v4 = ia.address as? Inet4Address
+                            if (v4 != null) {
+                                computeDirectedBroadcast(v4, ia.networkPrefixLength)?.let { destAddrs.add(it) }
                             }
                         }
-                    } catch (_: Exception) {
-                        break
+                    }
+                    runCatching { destAddrs.add(InetAddress.getByName("255.255.255.255")) }
+                    if (isEmulator()) {
+                        runCatching { destAddrs.add(InetAddress.getByName("10.0.2.2")) }
+                    }
+                    runCatching { destAddrs.add(InetAddress.getByName("127.0.0.1")) }
+
+                    repeat(2) { pass ->
+                        for (addr in destAddrs) {
+                            runCatching {
+                                socket.send(DatagramPacket(probeBytes, probeBytes.size, addr, LAN_DISCOVERY_UDP_PORT))
+                            }
+                        }
+                        if (pass == 0) Thread.sleep(80L)
+                    }
+
+                    val deadline = System.currentTimeMillis() + 950L
+                    val buf = ByteArray(2048)
+                    while (System.currentTimeMillis() < deadline) {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        try {
+                            socket.receive(pkt)
+                            val body = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                            val obj = JSONObject(body)
+                            if (obj.optString("service") == "focusguard") {
+                                val arr = obj.optJSONArray("urls")
+                                if (arr != null) {
+                                    for (i in 0 until arr.length()) {
+                                        val u = arr.optString(i, "")
+                                        if (u.isNotBlank()) udpCandidates.add(normalizeBaseUrl(u))
+                                    }
+                                }
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            // Keep waiting until deadline
+                        } catch (_: Exception) {
+                            break
+                        }
                     }
                 }
             }
+        } finally {
+            runCatching { if (mLock?.isHeld == true) mLock.release() }
         }
+
         for (u in udpCandidates) {
-            if (checkHealth(u, 600)) {
+            if (checkHealth(u, 550, context, singleShotRoot = true)) {
                 FocusPrefs.setBackendUrl(context, u)
+                FocusPrefs.setLanBackendUrl(context, u)
                 return u
             }
         }
 
         // 3. Fast fallback check for USB ADB & Emulator bridge
-        for (u in FALLBACK_URLS) {
-            if (checkHealth(u, 450)) {
+        val quickFallbacks = if (isEmulator()) LOCAL_FALLBACK_URLS + EMULATOR_FALLBACK_URLS else LOCAL_FALLBACK_URLS
+        for (u in quickFallbacks) {
+            if (checkHealth(u, 300, context, singleShotRoot = true)) {
                 val clean = normalizeBaseUrl(u)
                 FocusPrefs.setBackendUrl(context, clean)
+                FocusPrefs.setLanBackendUrl(context, clean)
                 return clean
             }
         }
 
-        // 4. Parallel /24 Wi-Fi LAN scan in case the router suppresses UDP broadcast packets
-        val scanTargets = ArrayList<String>(300)
+        // 4. Parallel /24 Wi-Fi LAN scan (both :3001 web proxy & :8080 direct backend)
+        val scanTargets = LinkedHashSet<String>(600)
         val ownIps = HashSet<String>()
-        val prefixes = LinkedHashSet<String>()
+        data class PrefixCand(val prefix: String, val score: Int)
+        val prefixList = mutableListOf<PrefixCand>()
         runCatching {
             for (iface in Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!iface.isUp || iface.isLoopback) continue
+                if (!iface.isUp || iface.isLoopback || isCellularOrVirtualInterface(iface.name)) continue
                 for (ia in iface.interfaceAddresses) {
                     val v4 = ia.address as? Inet4Address ?: continue
                     val ip = v4.hostAddress ?: continue
                     if (ip.startsWith("127.") || ip.startsWith("169.254.")) continue
                     ownIps.add(ip)
                     val dot = ip.lastIndexOf('.')
-                    if (dot > 0) prefixes.add(ip.substring(0, dot))
+                    if (dot > 0) {
+                        prefixList.add(PrefixCand(ip.substring(0, dot), lanInterfaceScore(iface.name, ip)))
+                    }
                 }
             }
         }
-        for (prefix in prefixes) {
-            for (lastOctet in listOf(1, 2, 100, 101, 102, 103, 104, 105, 114)) {
+        val orderedPrefixes = prefixList.sortedByDescending { it.score }.map { it.prefix }.distinct()
+        val priorityOctets = listOf(1, 2, 10, 50, 100, 101, 102, 103, 104, 105, 110, 114, 150, 200)
+        val scanPorts = listOf(3001, 8080)
+
+        for (prefix in orderedPrefixes) {
+            for (lastOctet in priorityOctets) {
                 val host = "$prefix.$lastOctet"
-                if (host !in ownIps) scanTargets.add("http://$host:3001/api/v1")
+                if (host !in ownIps) {
+                    for (p in scanPorts) scanTargets.add("http://$host:$p/api/v1")
+                }
             }
             for (hostOctet in 1..254) {
                 val host = "$prefix.$hostOctet"
                 if (host !in ownIps) {
-                    val u = "http://$host:3001/api/v1"
-                    if (u !in scanTargets) scanTargets.add(u)
+                    for (p in scanPorts) scanTargets.add("http://$host:$p/api/v1")
                 }
             }
         }
 
         if (scanTargets.isNotEmpty()) {
             val found = AtomicReference<String?>(null)
-            val pool = Executors.newFixedThreadPool(40)
+            val pool = Executors.newFixedThreadPool(64)
             try {
                 for (candidate in scanTargets) {
                     pool.submit {
-                        if (found.get() == null && checkHealth(candidate, 400)) {
+                        if (found.get() == null && checkHealth(candidate, 350, context, singleShotRoot = true)) {
                             found.compareAndSet(null, candidate)
                         }
                     }
                 }
                 pool.shutdown()
-                val waitEnd = System.currentTimeMillis() + 3200L
+                val waitEnd = System.currentTimeMillis() + 5200L
                 while (!pool.isTerminated && found.get() == null && System.currentTimeMillis() < waitEnd) {
-                    Thread.sleep(60L)
+                    Thread.sleep(50L)
                 }
                 if (!pool.isTerminated) pool.shutdownNow()
                 pool.awaitTermination(200, TimeUnit.MILLISECONDS)
@@ -536,6 +747,7 @@ object FocusBackendClient {
             }
             found.get()?.let { hit ->
                 FocusPrefs.setBackendUrl(context, hit)
+                FocusPrefs.setLanBackendUrl(context, hit)
                 return hit
             }
         }
@@ -594,8 +806,14 @@ object FocusBackendClient {
 
     private data class HttpResp(val code: Int, val body: String)
 
-    private fun request(method: String, urlStr: String, bodyJson: String? = null, bearerToken: String? = null): HttpResp {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+    private fun request(
+        method: String,
+        urlStr: String,
+        bodyJson: String? = null,
+        bearerToken: String? = null,
+        context: Context? = null
+    ): HttpResp {
+        val conn = openHttpConnection(context, urlStr).apply {
             requestMethod = method
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
@@ -621,6 +839,16 @@ object FocusBackendClient {
         }
     }
 
+    suspend fun autoDiscoverServer(context: Context): String? = withContext(Dispatchers.IO) {
+        val discovered = discoverBackendUrl(context, skipStoredUrl = true)
+        if (!discovered.isNullOrBlank()) {
+            FocusPrefs.setBackendUrl(context, discovered)
+            FocusPrefs.setLanBackendUrl(context, discovered)
+            refreshNetworkConfigFromServer(context, discovered)
+        }
+        discovered
+    }
+
     suspend fun pairWithCode(context: Context, rawUrl: String, pairingCode: String, deviceName: String): PairOutcome =
         withContext(Dispatchers.IO) {
             val cleanCode = normalizePairingCode(pairingCode)
@@ -641,10 +869,13 @@ object FocusBackendClient {
                 .put("publicKey", "ed25519-android-${cleanDeviceName.hashCode()}")
 
             val orderedCandidates = LinkedHashSet<String>()
-            discoverBackendUrl(context)?.let { orderedCandidates.add(it) }
-            orderedCandidates.addAll(FALLBACK_URLS)
             if (rawUrl.isNotBlank()) {
                 orderedCandidates.add(normalizeBaseUrl(rawUrl))
+            }
+            discoverBackendUrl(context, skipStoredUrl = false)?.let { orderedCandidates.add(it) }
+            orderedCandidates.addAll(LOCAL_FALLBACK_URLS)
+            if (isEmulator()) {
+                orderedCandidates.addAll(EMULATOR_FALLBACK_URLS)
             }
             val savedRemote = FocusPrefs.remoteBackendUrl(context).trim()
             if (savedRemote.isNotBlank()) {
@@ -657,7 +888,7 @@ object FocusBackendClient {
 
             for (candidate in orderedCandidates) {
                 try {
-                    resp = request("POST", "$candidate/pairing/request", payload.toString())
+                    resp = request("POST", "$candidate/pairing/request", payload.toString(), context = context)
                     activeBase = candidate
                     break
                 } catch (e: Exception) {
@@ -668,11 +899,14 @@ object FocusBackendClient {
             if (resp == null) {
                 return@withContext PairOutcome(
                     ok = false,
-                    message = "Cannot find FocusGuard server on your Wi-Fi network. Make sure your Mac server is running and phone & Mac are on the same Wi-Fi (${lastNetworkError ?: "no reply"})."
+                    message = "Cannot find FocusGuard server on your Wi-Fi network. Make sure your server is running and both devices are on the same Wi-Fi (${lastNetworkError ?: "no reply"})."
                 )
             }
 
             FocusPrefs.setBackendUrl(context, activeBase)
+            if (!activeBase.startsWith("https://", ignoreCase = true)) {
+                FocusPrefs.setLanBackendUrl(context, activeBase)
+            }
 
             if (resp.code !in 200..299) {
                 val err = extractErrorMessage(resp.body)
@@ -704,13 +938,17 @@ object FocusBackendClient {
 
     suspend fun pollSessionStatus(context: Context, rawUrl: String? = null, sessionIdOverride: String? = null): PairOutcome =
         withContext(Dispatchers.IO) {
-            val base = normalizeBaseUrl(rawUrl ?: FocusPrefs.backendUrl(context))
+            val explicitUrl = rawUrl?.trim()?.takeIf { it.isNotBlank() }
+            val base = when {
+                explicitUrl != null -> normalizeBaseUrl(explicitUrl)
+                else -> resolveBestEndpoint(context)?.first ?: normalizeBaseUrl(FocusPrefs.backendUrl(context))
+            }
             val sessionId = sessionIdOverride ?: FocusPrefs.pendingSessionId(context)
             if (sessionId.isBlank()) {
                 return@withContext PairOutcome(ok = false, message = "No pending pairing session.")
             }
             val resp = try {
-                request("GET", "$base/pairing/sessions/$sessionId/status")
+                request("GET", "$base/pairing/sessions/$sessionId/status", context = context)
             } catch (e: Exception) {
                 return@withContext PairOutcome(ok = false, sessionId = sessionId, message = "Status check failed: ${e.message}")
             }
@@ -923,17 +1161,27 @@ object FocusBackendClient {
             .put("connectionMode", resolvedMode)
             .put("healthMetadata", buildHealthMetadata(context, newIconsUploaded).put("connectionMode", resolvedMode))
             .put("timestamp", isoNow())
-        var hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
-        if (hbResp == null && now - lastDiscoveryAttemptAt > 6_000L) {
+        var hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token, context) }.getOrNull()
+        if (hbResp == null && now - lastDiscoveryAttemptAt > 4_000L) {
             lastDiscoveryAttemptAt = now
-            val fallbackRemote = FocusPrefs.remoteBackendUrl(context).trim()
-            if (fallbackRemote.isNotBlank()) {
-                val remoteNorm = normalizeBaseUrl(fallbackRemote)
-                if (remoteNorm != base) {
-                    hbResp = runCatching { request("POST", "$remoteNorm/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
-                    if (hbResp != null && hbResp.code in 200..299) {
-                        base = remoteNorm
-                        resolvedMode = "REMOTE_FALLBACK"
+            val rediscovered = discoverBackendUrl(context, skipStoredUrl = true)
+            if (!rediscovered.isNullOrBlank() && rediscovered != base) {
+                hbResp = runCatching { request("POST", "$rediscovered/devices/$deviceId/heartbeat", hbPayload.toString(), token, context) }.getOrNull()
+                if (hbResp != null && hbResp.code in 200..299) {
+                    base = rediscovered
+                    resolvedMode = "LAN_PRIMARY"
+                }
+            }
+            if (hbResp == null) {
+                val fallbackRemote = FocusPrefs.remoteBackendUrl(context).trim()
+                if (fallbackRemote.isNotBlank()) {
+                    val remoteNorm = normalizeBaseUrl(fallbackRemote)
+                    if (remoteNorm != base) {
+                        hbResp = runCatching { request("POST", "$remoteNorm/devices/$deviceId/heartbeat", hbPayload.toString(), token, context) }.getOrNull()
+                        if (hbResp != null && hbResp.code in 200..299) {
+                            base = remoteNorm
+                            resolvedMode = "REMOTE_FALLBACK"
+                        }
                     }
                 }
             }
@@ -965,7 +1213,7 @@ object FocusBackendClient {
         var policyVer = FocusPrefs.policyVersion(context)
         var syncedCount = FocusPrefs.remoteBlockedApps(context).size + FocusPrefs.remoteBlockedWebsites(context).size
         val polResp = runCatching {
-            request("GET", "$base/device/policies/sync?platform=ANDROID", bearerToken = token)
+            request("GET", "$base/device/policies/sync?platform=ANDROID", bearerToken = token, context = context)
         }.getOrNull()
         if (polResp != null && polResp.code in 200..299) {
             val parsed = runCatching { BackendMapper.parseSyncedPolicies(polResp.body) }.getOrNull()
@@ -996,7 +1244,7 @@ object FocusBackendClient {
 
         // 3. Pending Commands
         var cmdsExecuted = 0
-        val cmdResp = runCatching { request("GET", "$base/commands/pending", bearerToken = token) }.getOrNull()
+        val cmdResp = runCatching { request("GET", "$base/commands/pending", bearerToken = token, context = context) }.getOrNull()
         if (cmdResp != null && cmdResp.code in 200..299) {
             val cmds = runCatching { BackendMapper.parsePendingCommands(cmdResp.body) }.getOrDefault(emptyList())
             for (cmd in cmds) {
@@ -1084,7 +1332,7 @@ object FocusBackendClient {
                     }
                 }
                 val ackPayload = JSONObject().put("status", "SUCCEEDED").put("details", "Applied by Android AccessibilityEngine")
-                runCatching { request("POST", "$base/commands/${cmd.commandId}/ack", ackPayload.toString(), token) }
+                runCatching { request("POST", "$base/commands/${cmd.commandId}/ack", ackPayload.toString(), token, context) }
                 cmdsExecuted++
             }
         }
@@ -1115,7 +1363,7 @@ object FocusBackendClient {
                     .put("deviceId", deviceId)
                     .put("syncSequence", seq)
                     .put("usageDeltas", deltas)
-                val usageResp = runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token) }.getOrNull()
+                val usageResp = runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token, context) }.getOrNull()
                 if (usageResp != null && usageResp.code in 200..299) {
                     lastSyncedAppSeconds = updatedSnapshot
                     FocusPrefs.clearDirtyUsage(context)
@@ -1141,11 +1389,11 @@ object FocusBackendClient {
     }
 
     fun reportSpecialBypassEvent(context: Context, target: String, reason: String) {
-        val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
         val deviceId = FocusPrefs.deviceId(context)
         val token = FocusPrefs.deviceToken(context)
         if (deviceId.isBlank() || token.isBlank()) return
         Thread {
+            val base = resolveBestEndpoint(context)?.first ?: normalizeBaseUrl(FocusPrefs.backendUrl(context))
             val payload = JSONObject().put(
                 "events",
                 JSONArray().put(
@@ -1158,13 +1406,13 @@ object FocusBackendClient {
                         .put("timestamp", isoNow())
                 )
             )
-            runCatching { request("POST", "$base/events/batch", payload.toString(), token) }
+            runCatching { request("POST", "$base/events/batch", payload.toString(), token, context) }
         }.start()
     }
 
     suspend fun requestExtension(context: Context, targetValue: String, minutes: Int, reason: String): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
-            val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
+            val base = resolveBestEndpoint(context)?.first ?: normalizeBaseUrl(FocusPrefs.backendUrl(context))
             val deviceId = FocusPrefs.deviceId(context)
             val token = FocusPrefs.deviceToken(context)
             if (deviceId.isBlank() || token.isBlank()) {
@@ -1177,7 +1425,7 @@ object FocusBackendClient {
                 .put("requestedMinutes", minutes)
                 .put("reason", reason.ifBlank { "Requested +${minutes}m grace from Android app" })
             val resp = try {
-                request("POST", "$base/requests/extension", payload.toString(), token)
+                request("POST", "$base/requests/extension", payload.toString(), token, context)
             } catch (e: Exception) {
                 return@withContext false to "Failed: ${e.message}"
             }

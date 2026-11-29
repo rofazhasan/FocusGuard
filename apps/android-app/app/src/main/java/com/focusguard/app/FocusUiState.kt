@@ -81,6 +81,10 @@ class FocusUiState(private val context: Context) {
         private set
     var syncStatusMessage by mutableStateOf("")
         private set
+    var detectedLanUrl by mutableStateOf("")
+        private set
+    var isDiscovering by mutableStateOf(false)
+        private set
     var isSyncing by mutableStateOf(false)
         private set
 
@@ -207,6 +211,19 @@ class FocusUiState(private val context: Context) {
     }
 
     // ---- backend fleet sync ---------------------------------------------------------------
+
+    suspend fun autoDiscoverServer(): String? {
+        if (isDiscovering) return detectedLanUrl.ifBlank { null }
+        isDiscovering = true
+        val hit = FocusBackendClient.autoDiscoverServer(context)
+        detectedLanUrl = hit ?: ""
+        if (!hit.isNullOrBlank()) {
+            syncStatusMessage = "Auto-detected server on Wi-Fi: $hit"
+        }
+        isDiscovering = false
+        refresh()
+        return hit
+    }
 
     suspend fun pairWithCode(url: String, code: String, name: String): PairOutcome {
         isSyncing = true

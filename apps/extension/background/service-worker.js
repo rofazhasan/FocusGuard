@@ -17,6 +17,12 @@ importScripts(
 let SERVER_ORIGIN = 'http://localhost:8080';
 let API_BASE = `${SERVER_ORIGIN}/api/v1`;
 let WS_URL = 'ws://localhost:8080/ws';
+const CANDIDATE_ORIGINS = [
+  'http://localhost:8080',
+  'http://127.0.0.1:8080',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001'
+];
 
 function applyServerOrigin(rawOrigin) {
   const clean = (rawOrigin || 'http://localhost:8080').trim().replace(/\/+$/, '');
@@ -26,6 +32,100 @@ function applyServerOrigin(rawOrigin) {
   WS_URL = `${clean.replace(/^http/i, 'ws')}/ws`;
 }
 
+const NATIVE_HOST_NAME = 'com.focusguard.host';
+let ensuringServerPromise = null;
+let lastNativeHostAttemptAt = 0;
+let lastNativeHostError = '';
+
+async function ensureLocalServerViaNativeHost(force = false) {
+  if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendNativeMessage) {
+    return { ok: false, error: 'Native messaging unavailable' };
+  }
+  const now = Date.now();
+  if (!force && now - lastNativeHostAttemptAt < 10_000 && !ensuringServerPromise) {
+    return { ok: false, error: lastNativeHostError || 'Cooldown active' };
+  }
+  if (ensuringServerPromise) return ensuringServerPromise;
+
+  lastNativeHostAttemptAt = now;
+  ensuringServerPromise = new Promise((resolve) => {
+    try {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action: 'ENSURE_SERVER' }, (resp) => {
+        const err = chrome.runtime.lastError;
+        ensuringServerPromise = null;
+        if (err) {
+          lastNativeHostError = err.message || 'Native host not installed';
+          console.warn('[FocusGuard Extension] Native auto-server host unavailable:', lastNativeHostError);
+          resolve({ ok: false, error: lastNativeHostError });
+          return;
+        }
+        if (resp && resp.ok) {
+          lastNativeHostError = '';
+          applyServerOrigin(resp.apiOrigin || 'http://localhost:8080');
+          console.log('[FocusGuard Extension] Auto-started FocusGuard server via Native Host:', resp);
+          resolve(resp);
+        } else {
+          lastNativeHostError = (resp && resp.error) || 'Failed starting local server';
+          resolve({ ok: false, error: lastNativeHostError });
+        }
+      });
+    } catch (e) {
+      ensuringServerPromise = null;
+      lastNativeHostError = e.message || 'Native messaging error';
+      resolve({ ok: false, error: lastNativeHostError });
+    }
+  });
+  return ensuringServerPromise;
+}
+
+async function probeServerOrigin(forceProbe = false) {
+  let explicit = '';
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    const stored = await chrome.storage.local.get(['fg_server_origin']);
+    explicit = (stored && stored.fg_server_origin) ? String(stored.fg_server_origin).trim().replace(/\/+$/, '') : '';
+  }
+
+  const ordered = [];
+  if (explicit) ordered.push(explicit);
+  if (!explicit || forceProbe) {
+    if (SERVER_ORIGIN && !ordered.includes(SERVER_ORIGIN)) ordered.push(SERVER_ORIGIN);
+    for (const c of CANDIDATE_ORIGINS) {
+      if (!ordered.includes(c)) ordered.push(c);
+    }
+  }
+
+  for (const origin of ordered) {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 900) : null;
+      const resp = await fetch(`${origin}/health`, {
+        method: 'GET',
+        credentials: 'omit',
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      if (timer) clearTimeout(timer);
+      if (resp && resp.ok) {
+        applyServerOrigin(origin);
+        return origin;
+      }
+    } catch (_) {
+      // Server not running on this origin
+    }
+  }
+  return null;
+}
+
+async function probeOrAutoStartServer(forceNative = false) {
+  const existing = await probeServerOrigin();
+  if (existing) return existing;
+
+  const nativeRes = await ensureLocalServerViaNativeHost(forceNative);
+  if (nativeRes && nativeRes.ok) {
+    return (await probeServerOrigin(true)) || (nativeRes.apiOrigin || 'http://localhost:8080');
+  }
+  return null;
+}
+
 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
   chrome.storage.local.get(['fg_server_origin'], (res) => {
     if (res && res.fg_server_origin) applyServerOrigin(res.fg_server_origin);
@@ -33,8 +133,8 @@ if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.fg_server_origin) {
       applyServerOrigin(changes.fg_server_origin.newValue);
-      connectWebSocket(true);
       syncPoliciesFromCloud();
+      connectWebSocket(true);
     }
   });
 }
@@ -45,7 +145,8 @@ let wsConnection = null;
 let currentPolicyVersion = 1;
 let authToken = null;
 let cachedDeviceId = null;
-let currentNetworkState = 'OFFLINE'; // ONLINE | DEGRADED | OFFLINE | RECONNECTING | SYNCING
+let currentNetworkState = 'STANDALONE'; // ONLINE | STANDALONE | DEGRADED | OFFLINE | RECONNECTING | SYNCING
+let serverAvailable = false;
 let reconnectAttempts = 0;
 let reconnectTimeoutId = null;
 let lastWsToken = null;
@@ -144,12 +245,18 @@ const sessionTracker = new SessionTracker({
   onUsageTick: async (tick) => {
     // Guard against sleep jump: cap single tick delta to 60 seconds
     const safeDelta = Math.min(tick.deltaSeconds, 60);
+    const cached = await policyCache.getStoredData();
+    if (Object.keys(cached.todayUsage || {}).length === 0 && Object.keys(policyEngine.todayUsage || {}).length > 0) {
+      policyEngine.setTodayUsage({});
+      await applyActivePoliciesAndDNR();
+    }
     policyEngine.updateUsage(tick.domain, safeDelta);
     await policyCache.setTodayUsage(policyEngine.todayUsage);
 
     // Evaluate if this usage now triggers a block
     const evalResult = policyEngine.evaluate(tick.domain);
     if (evalResult.action === 'BLOCK' && sessionTracker.currentTabId) {
+      await applyActivePoliciesAndDNR();
       redirectToBlockPage(sessionTracker.currentTabId, tick.domain, evalResult);
     }
   },
@@ -262,35 +369,96 @@ async function flushOfflineEvents() {
 }
 
 /**
- * Initializes policies and connects WebSocket.
+ * Merges local standalone policies and cloud-synced policies, updates the JS engine,
+ * and compiles native DNR dynamic + session rules so blocking works 100% offline.
+ */
+async function applyActivePoliciesAndDNR() {
+  const cached = await policyCache.getStoredData();
+  let focusSession = cached.focusSession;
+  if (focusSession && focusSession.endsAtMs && Date.now() >= focusSession.endsAtMs) {
+    focusSession = null;
+    await policyCache.setFocusSession(null);
+  }
+
+  const mergedPolicies = [
+    ...(Array.isArray(cached.localPolicies) ? cached.localPolicies : []),
+    ...(Array.isArray(cached.policies) ? cached.policies : [])
+  ];
+
+  currentPolicyVersion = cached.version || 1;
+  policyEngine.setPolicies(mergedPolicies);
+  policyEngine.setTodayUsage(cached.todayUsage || {});
+  policyEngine.setFocusSession(focusSession);
+
+  if (typeof DNRPolicyCompiler !== 'undefined') {
+    const dynamicRules = DNRPolicyCompiler.compileDynamicRules(mergedPolicies, policyEngine.todayUsage);
+    const sessionRules = DNRPolicyCompiler.compileSessionRules(focusSession);
+    await DNRPolicyCompiler.syncWithBrowser(dynamicRules, sessionRules);
+  }
+  return { cached, mergedPolicies, focusSession };
+}
+
+async function enforceOnOpenTabs() {
+  if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.query) return;
+  chrome.tabs.query({}, (tabs) => {
+    for (const tab of tabs || []) {
+      if (!tab.id || !tab.url) continue;
+      if (tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://') || tab.url.startsWith('about:')) continue;
+      const evalResult = policyEngine.evaluate(tab.url);
+      if (evalResult.action === 'BLOCK') {
+        redirectToBlockPage(tab.id, tab.url, evalResult);
+      }
+    }
+  });
+}
+
+async function syncPoliciesFromCloud() {
+  const origin = await probeOrAutoStartServer(false);
+  if (!origin) {
+    serverAvailable = false;
+    await setNetworkState('STANDALONE');
+    await applyActivePoliciesAndDNR();
+    return false;
+  }
+  serverAvailable = true;
+  await fetchPoliciesFromServer();
+  await checkActiveFocusFromServer();
+  await applyActivePoliciesAndDNR();
+  return true;
+}
+
+/**
+ * Initializes local enforcement immediately (zero external server required)
+ * and auto-starts the local FocusGuard server via Native Messaging if not already running.
  */
 async function initializeExtension() {
   console.log('[FocusGuard Extension] Initializing service worker...');
 
-  // 1. Authenticate / load token
-  await getOrFetchAuthToken();
+  // 1. Immediately apply cached + local standalone policies & DNR rules (0ms offline-first)
+  await applyActivePoliciesAndDNR();
 
-  // 2. Load cached policies and state
-  const cached = await policyCache.getStoredData();
-  currentPolicyVersion = cached.version || 1;
-  policyEngine.setPolicies(cached.policies);
-  policyEngine.setTodayUsage(cached.todayUsage);
-  policyEngine.setFocusSession(cached.focusSession);
-
-  // 3. Fetch fresh policies from backend
-  await fetchPoliciesFromServer();
-  await checkActiveFocusFromServer();
-
-  // 4. Connect real-time WebSocket hub
-  await connectWebSocket();
-
-  // 5. Flush any offline events accumulated while worker was sleeping
-  await flushOfflineEvents();
-
-  // 6. Setup periodic usage sync & MV3 keepalive alarm (every 30s)
+  // 2. Setup periodic usage sync, focus check & backend probe alarm (every 30s)
   if (chrome.alarms) {
     chrome.alarms.create('fg_usage_sync', { periodInMinutes: 0.5 });
   }
+
+  // 3. Probe running server or auto-start it via Chrome Native Messaging Host
+  const origin = await probeOrAutoStartServer(true);
+  if (!origin) {
+    serverAvailable = false;
+    await setNetworkState('STANDALONE');
+    console.log('[FocusGuard Extension] Local server auto-start unavailable — operating in local cache mode.');
+    return;
+  }
+
+  serverAvailable = true;
+  // 4. Authenticate / load token and sync with running backend
+  await getOrFetchAuthToken();
+  await fetchPoliciesFromServer();
+  await checkActiveFocusFromServer();
+  await applyActivePoliciesAndDNR();
+  await connectWebSocket();
+  await flushOfflineEvents();
 }
 
 /**
@@ -307,14 +475,22 @@ async function fetchPoliciesFromServer() {
       const versionHeader = resp.headers.get('X-Policy-Version');
       const serverVersion = versionHeader ? parseInt(versionHeader, 10) : (data.version || (currentPolicyVersion + 1));
 
+      const cached = await policyCache.getStoredData();
+      const mergedPolicies = [
+        ...(Array.isArray(cached.localPolicies) ? cached.localPolicies : []),
+        ...policies
+      ];
+
       // Atomic Update: Compile rules BEFORE persisting or activating
       let dynamicRules = [];
+      let sessionRules = [];
       if (typeof DNRPolicyCompiler !== 'undefined') {
-        dynamicRules = DNRPolicyCompiler.compileDynamicRules(policies, policyEngine.todayUsage);
+        dynamicRules = DNRPolicyCompiler.compileDynamicRules(mergedPolicies, policyEngine.todayUsage);
+        sessionRules = DNRPolicyCompiler.compileSessionRules(policyEngine.focusSession);
       }
 
       const dnrSuccess = typeof DNRPolicyCompiler !== 'undefined'
-        ? await DNRPolicyCompiler.syncWithBrowser(dynamicRules)
+        ? await DNRPolicyCompiler.syncWithBrowser(dynamicRules, sessionRules)
         : true;
 
       if (!dnrSuccess && dynamicRules.length > 0) {
@@ -323,12 +499,12 @@ async function fetchPoliciesFromServer() {
       }
 
       currentPolicyVersion = serverVersion;
-      policyEngine.setPolicies(policies);
+      policyEngine.setPolicies(mergedPolicies);
       await policyCache.updatePolicies(policies, serverVersion);
-      console.log(`[FocusGuard Extension] Synchronized policy v${serverVersion} (${policies.length} policies).`);
+      console.log(`[FocusGuard Extension] Synchronized policy v${serverVersion} (${policies.length} cloud + ${(cached.localPolicies || []).length} local).`);
     }
   } catch (err) {
-    console.warn('[FocusGuard Extension] Backend unreachable; operating in 100% offline cache mode.', err);
+    console.warn('[FocusGuard Extension] Backend unreachable; operating in standalone/offline mode.', err);
   }
 }
 
@@ -343,20 +519,24 @@ async function checkActiveFocusFromServer() {
     if (resp.ok) {
       const data = await resp.json();
       const isActive = Boolean(data.active || data.isActive);
+      const cached = await policyCache.getStoredData();
       if (isActive) {
         const session = data.session || data;
-        policyEngine.setFocusSession({
+        const focusObj = {
           isActive: true,
+          isLocal: false,
           name: session.name || 'Deep Work Focus Lockdown',
           durationMinutes: session.durationMinutes || 45,
           allowedDomains: session.allowedDomains || ['github.com', 'stackoverflow.com']
-        });
-        await policyCache.setFocusSession(policyEngine.focusSession);
+        };
+        policyEngine.setFocusSession(focusObj);
+        await policyCache.setFocusSession(focusObj);
         console.log('[FocusGuard Extension] Synchronized active focus lockdown from fleet server.');
-      } else {
+      } else if (!cached.focusSession?.isLocal) {
         policyEngine.setFocusSession(null);
         await policyCache.setFocusSession(null);
       }
+      await applyActivePoliciesAndDNR();
     }
   } catch (e) {
     console.warn('[FocusGuard Extension] Could not sync active focus state on boot', e);
@@ -408,7 +588,7 @@ function scheduleReconnect() {
   const jitter = baseDelay * (0.8 + Math.random() * 0.4);
   const delayMs = Math.round(jitter);
 
-  setNetworkState('RECONNECTING');
+  setNetworkState(serverAvailable ? 'RECONNECTING' : 'STANDALONE');
   reconnectTimeoutId = setTimeout(() => {
     reconnectTimeoutId = null;
     connectWebSocket();
@@ -442,6 +622,14 @@ async function connectWebSocket(forceReconnect = false) {
     stale.onclose = null;
     try { stale.close(); } catch (e) { }
   }
+
+  const origin = await probeServerOrigin();
+  if (!origin) {
+    serverAvailable = false;
+    await setNetworkState('STANDALONE');
+    return;
+  }
+  serverAvailable = true;
 
   try {
     const token = await getOrFetchAuthToken();
@@ -532,22 +720,22 @@ async function connectWebSocket(forceReconnect = false) {
         if (eventName === 'POLICY_UPDATED' || eventName === 'POLICY_CREATED' || eventName === 'POLICY_DELETED') {
           await fetchPoliciesFromServer();
         } else if (eventName === 'FOCUS_STARTED' || eventName === 'FOCUS_SESSION_STARTED') {
+          const mins = data.durationMinutes || 45;
           policyEngine.setFocusSession({
             isActive: true,
+            isLocal: false,
             name: data.name || 'Remote Focus Session',
-            durationMinutes: data.durationMinutes || 45,
+            durationMinutes: mins,
+            endsAtMs: Date.now() + mins * 60_000,
             allowedDomains: data.allowedDomains || ['github.com', 'stackoverflow.com']
           });
           await policyCache.setFocusSession(policyEngine.focusSession);
-          if (sessionTracker.currentTabId && sessionTracker.currentDomain) {
-            const evalResult = policyEngine.evaluate(sessionTracker.currentDomain);
-            if (evalResult.action === 'BLOCK') {
-              redirectToBlockPage(sessionTracker.currentTabId, sessionTracker.currentDomain, evalResult);
-            }
-          }
+          await applyActivePoliciesAndDNR();
+          await enforceOnOpenTabs();
         } else if (eventName === 'FOCUS_ENDED' || eventName === 'FOCUS_SESSION_ENDED') {
           policyEngine.setFocusSession(null);
           await policyCache.setFocusSession(null);
+          await applyActivePoliciesAndDNR();
         } else if (eventName === 'LIMIT_REACHED') {
           policyEngine.updateUsage(data.targetValue, data.limitSeconds || 1800);
           if (sessionTracker.currentTabId && sessionTracker.currentDomain &&
@@ -616,11 +804,15 @@ async function connectWebSocket(forceReconnect = false) {
               const mins = data?.payload?.durationMinutes || 30;
               policyEngine.setFocusSession({
                 isActive: true,
+                isLocal: false,
                 name: 'Remote Controller Focus',
                 durationMinutes: mins,
+                endsAtMs: Date.now() + mins * 60_000,
                 allowedDomains: ['github.com', 'stackoverflow.com', 'scholar.google.com']
               });
               await policyCache.setFocusSession(policyEngine.focusSession);
+              await applyActivePoliciesAndDNR();
+              await enforceOnOpenTabs();
               if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', `Activated ${mins}m remote focus`);
             } else if (cmdType === 'SYNC_NOW') {
               await syncPoliciesFromCloud();
@@ -632,16 +824,11 @@ async function connectWebSocket(forceReconnect = false) {
           await syncPoliciesFromCloud();
           await flushUsageToServer();
         } else if (eventName === 'SYSTEM_CLEAN_RESET') {
-          policyEngine.setPolicies([]);
-          policyEngine.setTodayUsage({});
-          policyEngine.setFocusSession(null);
           await policyCache.updatePolicies([], 1);
           await policyCache.setTodayUsage({});
           await policyCache.setLastSyncedUsage({});
           await policyCache.setFocusSession(null);
-          if (typeof DNRPolicyCompiler !== 'undefined') {
-            await DNRPolicyCompiler.syncWithBrowser([]);
-          }
+          await applyActivePoliciesAndDNR();
         }
       } catch (e) {
         console.error('[FocusGuard Extension] Error handling WS message', e);
@@ -864,21 +1051,58 @@ async function flushUsageToServer() {
   }
 }
 
-// Periodic Alarm for Incremental Usage Synchronization & Reconnect Watchdog
+// Periodic Alarm for Incremental Usage Synchronization, Focus Expiry & Server Probe
 if (chrome.alarms) {
   chrome.alarms.onAlarm.addListener(async (alarm) => {
-    if (alarm.name === 'fg_reconnect_watchdog') {
-      if (!wsConnection || wsConnection.readyState !== WebSocket.OPEN) {
-        connectWebSocket();
-        syncPoliciesFromCloud();
+    if (alarm.name === 'fg_focus_end') {
+      policyEngine.setFocusSession(null);
+      await policyCache.setFocusSession(null);
+      await applyActivePoliciesAndDNR();
+      if (chrome.notifications) {
+        chrome.notifications.create({
+          type: 'basic',
+          iconUrl: '../icons/icon128.png',
+          title: 'FocusGuard Focus Complete',
+          message: 'Your focus session has ended and distraction blocks were lifted.'
+        });
       }
+      return;
+    }
+
+    if (alarm.name === 'fg_reconnect_watchdog') {
+      const origin = await probeServerOrigin();
+      if (origin && (!wsConnection || wsConnection.readyState !== WebSocket.OPEN)) {
+        serverAvailable = true;
+        await connectWebSocket();
+        await syncPoliciesFromCloud();
+      } else if (!origin) {
+        serverAvailable = false;
+        await setNetworkState('STANDALONE');
+      }
+      return;
     }
 
     if (alarm.name === 'fg_usage_sync') {
+      // Ensure expired local focus sessions clear cleanly
+      const cached = await policyCache.getStoredData();
+      if (cached.focusSession && cached.focusSession.endsAtMs && Date.now() >= cached.focusSession.endsAtMs) {
+        policyEngine.setFocusSession(null);
+        await policyCache.setFocusSession(null);
+        await applyActivePoliciesAndDNR();
+      }
+
+      const origin = await probeOrAutoStartServer(false);
+      if (!origin) {
+        serverAvailable = false;
+        await setNetworkState('STANDALONE');
+        return;
+      }
+
+      serverAvailable = true;
       if (!wsConnection || wsConnection.readyState !== WebSocket.OPEN) {
         reconnectAttempts = 0;
-        connectWebSocket(true);
-        syncPoliciesFromCloud();
+        await connectWebSocket(true);
+        await syncPoliciesFromCloud();
       } else {
         const devId = await getOrCreateDeviceId();
         wsConnection.send(JSON.stringify({
@@ -940,20 +1164,190 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
         const domain = request.domain ? DomainMatcher.normalizeDomain(request.domain) : '';
         const evalRes = domain ? policyEngine.evaluate(domain) : null;
         const usedSeconds = domain ? policyEngine.getUsedSeconds(domain, null) : 0;
+        const localPolicies = cached.localPolicies || [];
+        const cloudPolicies = cached.policies || [];
         sendResponse({
           deviceId: devId,
           deviceName: stored.focusguard_device_name || 'Browser Extension',
           pairingStatus: stored.fg_pairing_status || (stored.focusguard_token ? 'PAIRED' : 'UNPAIRED'),
           networkState: currentNetworkState,
+          serverAvailable,
+          serverOrigin: SERVER_ORIGIN,
+          nativeHostError: lastNativeHostError,
           policyVersion: currentPolicyVersion,
-          policiesCount: (cached.policies || []).length,
+          policiesCount: localPolicies.length + cloudPolicies.length,
+          localPolicies,
+          cloudPolicies,
+          todayUsage: cached.todayUsage || {},
           offlineQueueSize: (cached.offlineQueue || []).length,
-          focusSession: cached.focusSession,
+          focusSession: policyEngine.focusSession || cached.focusSession,
           domainEval: evalRes,
           domainUsedSeconds: usedSeconds
         });
       })();
       return true; // Keep async channel open
+    }
+
+    if (request.type === 'ADD_LOCAL_POLICY') {
+      (async () => {
+        try {
+          const cached = await policyCache.getStoredData();
+          const localPolicies = Array.isArray(cached.localPolicies) ? [...cached.localPolicies] : [];
+          const targetType = String(request.targetType || 'WEBSITE').toUpperCase();
+          let targetValue = String(request.targetValue || '').trim();
+          if (targetType === 'WEBSITE' || targetType === 'DOMAIN') {
+            targetValue = DomainMatcher.normalizeDomain(targetValue).replace(/^www\./, '');
+          } else {
+            targetValue = targetValue.toUpperCase();
+          }
+          if (!targetValue) {
+            sendResponse({ success: false, error: 'Target domain or category is required.' });
+            return;
+          }
+          const mode = String(request.enforcementMode || 'BLOCK').toUpperCase() === 'ALLOW' ? 'ALLOW' : 'BLOCK';
+          const limitMinutes = Math.max(0, Number(request.limitMinutes) || 0);
+          const limitSeconds = mode === 'ALLOW' ? 0 : limitMinutes * 60;
+          const policyId = request.id || `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const newPolicy = {
+            id: policyId,
+            name: (request.name || '').trim() || (mode === 'ALLOW' ? `Allow ${targetValue}` : (limitMinutes > 0 ? `${targetValue} (${limitMinutes}m/day)` : `Block ${targetValue}`)),
+            enforcementMode: mode,
+            limitSeconds,
+            isEnabled: true,
+            isLocal: true,
+            targets: [{ targetType, targetValue }]
+          };
+          // Replace existing local policy for same target & mode if present
+          const filtered = localPolicies.filter(p => {
+            const firstTarget = (p.targets && p.targets[0]) || {};
+            return !(String(firstTarget.targetValue || '').toLowerCase() === targetValue.toLowerCase() &&
+              String(firstTarget.targetType || '').toUpperCase() === targetType);
+          });
+          filtered.unshift(newPolicy);
+          await policyCache.setLocalPolicies(filtered);
+          await applyActivePoliciesAndDNR();
+          await enforceOnOpenTabs();
+          sendResponse({ success: true, policy: newPolicy, localPolicies: filtered });
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+
+    if (request.type === 'TOGGLE_LOCAL_POLICY') {
+      (async () => {
+        const cached = await policyCache.getStoredData();
+        const localPolicies = (cached.localPolicies || []).map(p =>
+          p.id === request.id ? { ...p, isEnabled: request.isEnabled !== undefined ? Boolean(request.isEnabled) : !p.isEnabled } : p
+        );
+        await policyCache.setLocalPolicies(localPolicies);
+        await applyActivePoliciesAndDNR();
+        await enforceOnOpenTabs();
+        sendResponse({ success: true, localPolicies });
+      })();
+      return true;
+    }
+
+    if (request.type === 'DELETE_LOCAL_POLICY') {
+      (async () => {
+        const cached = await policyCache.getStoredData();
+        const localPolicies = (cached.localPolicies || []).filter(p => p.id !== request.id);
+        await policyCache.setLocalPolicies(localPolicies);
+        await applyActivePoliciesAndDNR();
+        sendResponse({ success: true, localPolicies });
+      })();
+      return true;
+    }
+
+    if (request.type === 'START_LOCAL_FOCUS') {
+      (async () => {
+        const mins = Math.max(1, Math.min(480, Number(request.durationMinutes) || 25));
+        const endsAtMs = Date.now() + mins * 60_000;
+        const focusObj = {
+          isActive: true,
+          isLocal: true,
+          name: (request.name || '').trim() || `Local Focus (${mins}m)`,
+          durationMinutes: mins,
+          endsAtMs,
+          allowedDomains: Array.isArray(request.allowedDomains) && request.allowedDomains.length > 0
+            ? request.allowedDomains
+            : ['github.com', 'stackoverflow.com', 'docs.google.com'],
+          blockedDomains: Array.isArray(request.blockedDomains) && request.blockedDomains.length > 0
+            ? request.blockedDomains
+            : [
+                'youtube.com', 'netflix.com', 'twitch.tv', 'instagram.com',
+                'facebook.com', 'twitter.com', 'x.com', 'reddit.com', 'tiktok.com'
+              ]
+        };
+        policyEngine.setFocusSession(focusObj);
+        await policyCache.setFocusSession(focusObj);
+        if (chrome.alarms) {
+          chrome.alarms.create('fg_focus_end', { when: endsAtMs });
+        }
+        await applyActivePoliciesAndDNR();
+        await enforceOnOpenTabs();
+        sendResponse({ success: true, focusSession: focusObj });
+      })();
+      return true;
+    }
+
+    if (request.type === 'STOP_LOCAL_FOCUS') {
+      (async () => {
+        policyEngine.setFocusSession(null);
+        await policyCache.setFocusSession(null);
+        if (chrome.alarms) {
+          chrome.alarms.clear('fg_focus_end');
+        }
+        await applyActivePoliciesAndDNR();
+        sendResponse({ success: true });
+      })();
+      return true;
+    }
+
+    if (request.type === 'ENSURE_SERVER') {
+      (async () => {
+        const origin = await probeOrAutoStartServer(true);
+        if (origin) {
+          serverAvailable = true;
+          await getOrFetchAuthToken();
+          await fetchPoliciesFromServer();
+          await checkActiveFocusFromServer();
+          await applyActivePoliciesAndDNR();
+          await connectWebSocket(true);
+          await flushOfflineEvents();
+          sendResponse({ ok: true, serverAvailable: true, serverOrigin: SERVER_ORIGIN });
+        } else {
+          sendResponse({ ok: false, serverAvailable: false, error: lastNativeHostError || 'Could not start local server' });
+        }
+      })();
+      return true;
+    }
+
+    if (request.type === 'FORCE_SYNC') {
+      (async () => {
+        const origin = await probeOrAutoStartServer(true);
+        const synced = Boolean(origin);
+        if (synced) {
+          serverAvailable = true;
+          await getOrFetchAuthToken();
+          await fetchPoliciesFromServer();
+          await checkActiveFocusFromServer();
+          await applyActivePoliciesAndDNR();
+          await connectWebSocket(true);
+          await flushUsageToServer();
+        }
+        const cached = await policyCache.getStoredData();
+        sendResponse({
+          success: synced,
+          serverAvailable: synced,
+          networkState: currentNetworkState,
+          serverOrigin: SERVER_ORIGIN,
+          nativeHostError: lastNativeHostError,
+          policiesCount: (cached.localPolicies || []).length + (cached.policies || []).length
+        });
+      })();
+      return true;
     }
 
     if (request.type === 'REQUEST_EXTRA_TIME') {
@@ -988,6 +1382,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     if (request.type === 'SUBMIT_PAIRING_CODE') {
       (async () => {
         try {
+          const origin = await probeOrAutoStartServer(true);
+          if (!origin) {
+            sendResponse({
+              success: false,
+              error: lastNativeHostError
+                ? `Auto-start server unavailable (${lastNativeHostError}). Run ./scripts/install-autostart.sh once.`
+                : 'FocusGuard local server is not running.'
+            });
+            return;
+          }
           const devId = await getOrCreateDeviceId();
           const stored = await chrome.storage.local.get(['focusguard_device_name']);
           const devName = stored.focusguard_device_name || 'Browser Extension (Chrome)';

@@ -8,31 +8,56 @@
 class PolicyCache {
   constructor() {
     this.STORAGE_KEY_POLICIES = 'fg_policies';
+    this.STORAGE_KEY_LOCAL_POLICIES = 'fg_local_policies';
     this.STORAGE_KEY_VERSION = 'fg_policy_version';
     this.STORAGE_KEY_USAGE = 'fg_today_usage';
+    this.STORAGE_KEY_USAGE_DATE = 'fg_usage_date';
     this.STORAGE_KEY_QUEUE = 'fg_offline_queue';
     this.STORAGE_KEY_FOCUS = 'fg_focus_session';
     this.STORAGE_KEY_LAST_SYNCED = 'fg_last_synced_usage';
   }
 
+  static todayDateStr() {
+    return new Date().toISOString().split('T')[0];
+  }
+
   async getStoredData() {
+    const today = PolicyCache.todayDateStr();
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       return new Promise((resolve) => {
         chrome.storage.local.get([
           this.STORAGE_KEY_POLICIES,
+          this.STORAGE_KEY_LOCAL_POLICIES,
           this.STORAGE_KEY_VERSION,
           this.STORAGE_KEY_USAGE,
+          this.STORAGE_KEY_USAGE_DATE,
           this.STORAGE_KEY_QUEUE,
           this.STORAGE_KEY_FOCUS,
           this.STORAGE_KEY_LAST_SYNCED
-        ], (items) => {
+        ], async (items) => {
+          const storedDate = items[this.STORAGE_KEY_USAGE_DATE] || today;
+          let todayUsage = items[this.STORAGE_KEY_USAGE] || {};
+          let lastSyncedUsage = items[this.STORAGE_KEY_LAST_SYNCED] || {};
+          if (storedDate !== today) {
+            todayUsage = {};
+            lastSyncedUsage = {};
+            await chrome.storage.local.set({
+              [this.STORAGE_KEY_USAGE_DATE]: today,
+              [this.STORAGE_KEY_USAGE]: {},
+              [this.STORAGE_KEY_LAST_SYNCED]: {}
+            });
+          } else if (!items[this.STORAGE_KEY_USAGE_DATE]) {
+            await chrome.storage.local.set({ [this.STORAGE_KEY_USAGE_DATE]: today });
+          }
           resolve({
             policies: items[this.STORAGE_KEY_POLICIES] || [],
+            localPolicies: items[this.STORAGE_KEY_LOCAL_POLICIES] || [],
             version: items[this.STORAGE_KEY_VERSION] || 1,
-            todayUsage: items[this.STORAGE_KEY_USAGE] || {},
+            todayUsage,
+            usageDate: today,
             offlineQueue: items[this.STORAGE_KEY_QUEUE] || [],
             focusSession: items[this.STORAGE_KEY_FOCUS] || null,
-            lastSyncedUsage: items[this.STORAGE_KEY_LAST_SYNCED] || {}
+            lastSyncedUsage
           });
         });
       });
@@ -41,12 +66,22 @@ class PolicyCache {
     // Node / Memory Fallback
     return {
       policies: [],
+      localPolicies: [],
       version: 1,
       todayUsage: {},
+      usageDate: today,
       offlineQueue: [],
       focusSession: null,
       lastSyncedUsage: {}
     };
+  }
+
+  async setLocalPolicies(localPolicies) {
+    const clean = Array.isArray(localPolicies) ? localPolicies : [];
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      await chrome.storage.local.set({ [this.STORAGE_KEY_LOCAL_POLICIES]: clean });
+    }
+    return clean;
   }
 
   /**

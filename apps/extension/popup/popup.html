@@ -23,17 +23,21 @@
 
     <!-- Device Identity & Network Status -->
     <div class="card device-card">
-      <div class="card-title-row">
-        <span class="card-title">Device Link</span>
-        <span class="net-badge net-online" id="net-badge">ONLINE</span>
+      <div class="card-title-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <span class="card-title" style="margin-bottom:0;">Protection Mode</span>
+        <span class="net-badge net-online" id="net-badge" style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;border:1px solid rgba(16,185,129,0.3);color:#34d399;">LOCAL</span>
       </div>
-      <div class="device-status-row">
-        <span class="device-id-text" id="device-id-display">Device: ext_loading...</span>
-        <span class="pairing-badge paired" id="pairing-badge">PAIRED</span>
+      <div class="device-status-row" style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);">
+        <span class="device-id-text" id="device-id-display">Rules: 0 active</span>
+        <span class="pairing-badge paired" id="pairing-badge" style="font-size:10px;font-weight:700;">ONLINE</span>
       </div>
-      <!-- Unpaired code submission form -->
+      <div id="autostart-box" style="display:none;margin-top:8px;">
+        <button id="btn-autostart-server" style="width:100%;padding:6px 10px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.4);border-radius:6px;color:#7dd3fc;font-size:11px;font-weight:700;cursor:pointer;">⚡ Auto-Start Local Server (:8080 / :3001)</button>
+        <div id="autostart-msg" style="font-size:10px;color:#94a3b8;margin-top:4px;display:none;"></div>
+      </div>
+      <!-- Optional external server pairing form -->
       <div id="pairing-form" style="display: none; margin-top: 10px;">
-        <div style="font-size: 11px; color: var(--muted); margin-bottom: 6px;">Enter 6-character code from dashboard:</div>
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 6px;">Server detected — enter 6-char code to link:</div>
         <div style="display: flex; gap: 6px;">
           <input type="text" id="input-pairing-code" placeholder="FG-XXXXXX" maxlength="16" style="flex: 1; padding: 6px 10px; background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 6px; color: #fff; font-family: monospace; font-size: 13px; text-transform: uppercase;">
           <button id="btn-submit-pair" style="padding: 6px 12px; background: var(--primary); border: none; border-radius: 6px; color: #fff; font-size: 11px; font-weight: 700; cursor: pointer;">Pair</button>
@@ -42,32 +46,46 @@
       </div>
     </div>
 
-    <!-- Active Tab Attention Monitor -->
+    <!-- Active Tab Attention Monitor + Standalone Site Controls -->
     <div class="card monitor-card">
       <div class="card-title">Active Site Focus</div>
       <div class="domain-title" id="current-domain">youtube.com</div>
       <div class="usage-meter">
         <div class="usage-text">
-          <span id="active-duration">12m 45s</span>
-          <span class="budget-limit" id="active-limit">/ 30m daily</span>
+          <span id="active-duration">0s</span>
+          <span class="budget-limit" id="active-limit">/ Uncapped</span>
         </div>
         <div class="progress-bar">
-          <div class="progress-fill" id="usage-progress" style="width: 42%;"></div>
+          <div class="progress-fill" id="usage-progress" style="width: 0%;"></div>
         </div>
       </div>
+      <div id="site-quick-actions" style="display:none;gap:6px;margin-top:10px;">
+        <button id="btn-block-site" style="flex:1;padding:7px 8px;background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.4);border-radius:8px;color:#fca5a5;font-size:11px;font-weight:700;cursor:pointer;">Block Site</button>
+        <button id="btn-limit-site" style="flex:1;padding:7px 8px;background:rgba(56,189,248,0.15);border:1px solid rgba(56,189,248,0.35);border-radius:8px;color:#7dd3fc;font-size:11px;font-weight:700;cursor:pointer;">15m/day Limit</button>
+      </div>
+      <div id="site-action-msg" style="display:none;font-size:10px;color:#34d399;margin-top:6px;"></div>
     </div>
 
-    <!-- Focus Session Banner -->
+    <!-- Focus Session Banner (Works locally without external server) -->
     <div class="card focus-card" id="focus-session-card">
       <div class="focus-header">
-        <span class="focus-title">Remote Focus Session</span>
+        <span class="focus-title">Focus Lockdown</span>
         <span class="focus-badge" id="focus-badge">Standby</span>
       </div>
-      <div class="focus-desc" id="focus-desc">No remote session active. All local policies enforcing.</div>
+      <div class="focus-desc" id="focus-desc">Start a local Focus Session anytime — no external server needed.</div>
+      <div id="focus-start-controls" style="display:flex;gap:6px;margin-top:10px;">
+        <button class="btn-focus-dur" data-mins="25" style="flex:1;padding:6px;background:rgba(99,102,241,0.2);border:1px solid rgba(99,102,241,0.4);border-radius:8px;color:#c7d2fe;font-size:11px;font-weight:700;cursor:pointer;">25m</button>
+        <button class="btn-focus-dur" data-mins="45" style="flex:1;padding:6px;background:rgba(99,102,241,0.2);border:1px solid rgba(99,102,241,0.4);border-radius:8px;color:#c7d2fe;font-size:11px;font-weight:700;cursor:pointer;">45m</button>
+        <button class="btn-focus-dur" data-mins="60" style="flex:1;padding:6px;background:rgba(99,102,241,0.2);border:1px solid rgba(99,102,241,0.4);border-radius:8px;color:#c7d2fe;font-size:11px;font-weight:700;cursor:pointer;">60m</button>
+      </div>
+      <div id="focus-stop-controls" style="display:none;margin-top:10px;">
+        <button id="btn-stop-focus" style="width:100%;padding:7px;background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.4);border-radius:8px;color:#fca5a5;font-size:11px;font-weight:700;cursor:pointer;">End Local Focus</button>
+      </div>
     </div>
 
-    <div class="action-footer">
-      <button class="btn-link" id="btn-open-dashboard">Open Fleet Dashboard (Port 3001) →</button>
+    <div class="action-footer" style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;">
+      <button class="btn-link" id="btn-manage-rules">Manage Local Rules ⚙</button>
+      <button class="btn-link" id="btn-open-dashboard">Dashboard →</button>
     </div>
   </div>
 

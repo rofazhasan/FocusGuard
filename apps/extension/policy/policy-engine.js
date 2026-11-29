@@ -40,7 +40,11 @@ class ExtensionPolicyEngine {
   }
 
   setFocusSession(session) {
-    this.focusSession = session && session.isActive ? session : null;
+    if (session && session.isActive && (!session.endsAtMs || Date.now() < session.endsAtMs)) {
+      this.focusSession = session;
+    } else {
+      this.focusSession = null;
+    }
   }
 
   setTodayUsage(usageMap) {
@@ -104,24 +108,29 @@ class ExtensionPolicyEngine {
     const category = this.getCategory(domain);
 
     // 1. Check Active Focus Session (Highest Enforcement Priority)
-    if (this.focusSession && this.focusSession.isActive) {
+    if (this.focusSession && this.focusSession.isActive && (!this.focusSession.endsAtMs || Date.now() < this.focusSession.endsAtMs)) {
       const allowedCategories = this.focusSession.allowedCategories || ['EDUCATION', 'WORK'];
       const allowedDomains = this.focusSession.allowedDomains || ['github.com', 'stackoverflow.com'];
+      const extraBlocked = this.focusSession.blockedDomains || [];
 
       const isExplicitlyAllowed = allowedDomains.some(d => this.matcher.isDomainMatch(domain, d));
       const isCategoryAllowed = allowedCategories.includes(category);
+      const isExplicitlyBlocked = extraBlocked.some(d => this.matcher.isDomainMatch(domain, d));
 
-      if (!isExplicitlyAllowed && !isCategoryAllowed && (category === 'SOCIAL' || category === 'VIDEO' || category === 'GAMING')) {
+      if (!isExplicitlyAllowed && (isExplicitlyBlocked || (!isCategoryAllowed && (category === 'SOCIAL' || category === 'VIDEO' || category === 'GAMING')))) {
+        const minsLeft = this.focusSession.endsAtMs
+          ? Math.max(1, Math.ceil((this.focusSession.endsAtMs - Date.now()) / 60000))
+          : (this.focusSession.durationMinutes || 45);
         return {
           action: 'BLOCK',
-          reason: 'Remote Focus Lockdown Active',
+          reason: this.focusSession.isLocal ? 'Local Focus Lockdown Active' : 'Remote Focus Lockdown Active',
           policyName: this.focusSession.name || 'Active Focus Session',
           limitMinutes: this.focusSession.durationMinutes || 45,
           usedMinutes: this.focusSession.durationMinutes || 45,
-          remainingMinutes: 0,
+          remainingMinutes: minsLeft,
           percentageUsed: 100,
           category: category,
-          nextReset: 'Upon Focus Session Completion'
+          nextReset: this.focusSession.endsAtMs ? `${minsLeft}m remaining` : 'Upon Focus Session Completion'
         };
       }
     }

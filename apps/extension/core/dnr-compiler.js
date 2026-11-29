@@ -8,6 +8,12 @@
  * Complies with Chrome (MV3) and Firefox WebExtensions DNR standards.
  */
 
+const CATEGORY_DOMAIN_MAP = {
+  SOCIAL: ['instagram.com', 'facebook.com', 'twitter.com', 'x.com', 'reddit.com', 'threads.net', 'snapchat.com'],
+  VIDEO: ['youtube.com', 'netflix.com', 'twitch.tv', 'vimeo.com', 'tiktok.com'],
+  GAMING: ['steampowered.com', 'roblox.com', 'epicgames.com', 'discord.com', 'chess.com']
+};
+
 class DNRPolicyCompiler {
   /**
    * Compiles an array of FocusGuard policies into declarativeNetRequest Rule objects.
@@ -32,9 +38,12 @@ class DNRPolicyCompiler {
 
   static compileDynamicRules(policies, todayUsage = {}) {
     const rules = [];
+    const seenRuleIds = new Set();
+    const now = Date.now();
 
     for (const policy of policies || []) {
       if (policy.isEnabled === false) continue;
+      if (policy.expiresAtMs && policy.expiresAtMs > 0 && now >= policy.expiresAtMs) continue;
 
       const isAllow = policy.enforcementMode === 'ALLOW' || policy.action === 'ALLOW';
       const limitSeconds = policy.limitSeconds || policy.limit || 0;
@@ -53,56 +62,69 @@ class DNRPolicyCompiler {
       }
 
       for (const target of targets) {
-        let domain = '';
-        const targetType = target.targetType || 'DOMAIN';
+        const targetType = String(target.targetType || 'DOMAIN').toUpperCase();
         const targetValue = target.targetValue || target.target || '';
+        const domainsToCompile = [];
+        let rulePriority = priority;
+
         if (targetType === 'WEBSITE' || targetType === 'DOMAIN') {
-          domain = targetValue.trim().toLowerCase().replace(/^www\./, '');
+          const clean = targetValue.trim().toLowerCase()
+            .replace(/^https?:\/\//, '')
+            .replace(/^www\./, '')
+            .split('/')[0];
+          if (clean) domainsToCompile.push(clean);
         } else if (targetType === 'CATEGORY') {
-          continue;
+          const catDomains = CATEGORY_DOMAIN_MAP[targetValue.trim().toUpperCase()] || [];
+          domainsToCompile.push(...catDomains);
+          if (!isAllow) rulePriority = Math.min(priority, 20);
         }
 
-        if (!domain) continue;
-
-        // If time-limited, only enforce DNR block if usage meets or exceeds limit
-        if (!isAllow && limitSeconds > 0) {
-          const usedSec = todayUsage[domain] || todayUsage[targetValue] || 0;
-          if (usedSec < limitSeconds) {
-            continue; // Under budget; evaluated by background active tracker
+        for (const domain of domainsToCompile) {
+          // If time-limited, only enforce DNR block if usage meets or exceeds limit
+          if (!isAllow && limitSeconds > 0) {
+            const usedSec = todayUsage[domain] || todayUsage[targetValue] || 0;
+            if (usedSec < limitSeconds) {
+              continue; // Under budget; evaluated by background active tracker
+            }
           }
-        }
 
-        const stableRuleId = this.getDeterministicRuleId(`${policy.id || domain}:${domain}:${isAllow ? 'allow' : 'block'}`);
+          const stableRuleId = this.getDeterministicRuleId(`${policy.id || domain}:${domain}:${isAllow ? 'allow' : 'block'}`);
+          if (seenRuleIds.has(stableRuleId)) continue;
+          seenRuleIds.add(stableRuleId);
 
-        if (isAllow) {
-          // Declarative ALLOW rule (type: "allow")
-          rules.push({
-            id: stableRuleId,
-            priority: priority,
-            action: { type: 'allow' },
-            condition: {
-              urlFilter: `||${domain}^`,
-              resourceTypes: ['main_frame', 'sub_frame']
-            }
-          });
-        } else {
-          // Declarative REDIRECT / BLOCK rule
-          const blockUrl = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL
-            ? chrome.runtime.getURL(`pages/block.html?target=${encodeURIComponent(domain)}&reason=Daily%20attention%20budget%20reached&policy=${encodeURIComponent(policy.name || 'Policy')}`)
-            : `/pages/block.html?target=${encodeURIComponent(domain)}`;
+          if (isAllow) {
+            rules.push({
+              id: stableRuleId,
+              priority: rulePriority,
+              action: { type: 'allow' },
+              condition: {
+                urlFilter: `||${domain}^`,
+                resourceTypes: ['main_frame', 'sub_frame']
+              }
+            });
+          } else {
+            const reasonText = limitSeconds > 0
+              ? 'Daily attention budget reached'
+              : (policy.expiresAtMs && policy.expiresAtMs > now
+                  ? 'Timed block active'
+                  : 'Blocked by FocusGuard policy');
+            const blockUrl = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL
+              ? chrome.runtime.getURL(`pages/block.html?target=${encodeURIComponent(domain)}&reason=${encodeURIComponent(reasonText)}&policy=${encodeURIComponent(policy.name || 'Policy')}`)
+              : `/pages/block.html?target=${encodeURIComponent(domain)}`;
 
-          rules.push({
-            id: stableRuleId,
-            priority: priority,
-            action: {
-              type: 'redirect',
-              redirect: { url: blockUrl }
-            },
-            condition: {
-              urlFilter: `||${domain}^`,
-              resourceTypes: ['main_frame']
-            }
-          });
+            rules.push({
+              id: stableRuleId,
+              priority: rulePriority,
+              action: {
+                type: 'redirect',
+                redirect: { url: blockUrl }
+              },
+              condition: {
+                urlFilter: `||${domain}^`,
+                resourceTypes: ['main_frame']
+              }
+            });
+          }
         }
       }
     }
@@ -119,6 +141,9 @@ class DNRPolicyCompiler {
    */
   static compileSessionRules(focusSession) {
     if (!focusSession || !focusSession.isActive) {
+      return [];
+    }
+    if (focusSession.endsAtMs && focusSession.endsAtMs > 0 && Date.now() >= focusSession.endsAtMs) {
       return [];
     }
 
@@ -145,11 +170,10 @@ class DNRPolicyCompiler {
       'facebook.com', 'twitter.com', 'x.com', 'reddit.com', 'tiktok.com'
     ];
 
-    const blockUrl = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL
-      ? chrome.runtime.getURL(`pages/block.html?target=Distraction&reason=Remote%20Focus%20Lockdown%20Active&policy=${encodeURIComponent(focusSession.name || 'Focus Session')}`)
-      : `/pages/block.html?target=Distraction`;
-
     for (const domain of blockedDistractors) {
+      const blockUrl = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL
+        ? chrome.runtime.getURL(`pages/block.html?target=${encodeURIComponent(domain)}&reason=${encodeURIComponent('Focus Lockdown Active')}&policy=${encodeURIComponent(focusSession.name || 'Focus Session')}`)
+        : `/pages/block.html?target=${encodeURIComponent(domain)}`;
       rules.push({
         id: ruleId++,
         priority: 200,

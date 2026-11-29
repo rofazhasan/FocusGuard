@@ -15,7 +15,9 @@ echo -e "${BLUE}================================================================
 echo -e "${BLUE}  🚀 LAUNCHING FOCUSGUARD FULL ECOSYSTEM                               ${NC}"
 echo -e "${BLUE}=======================================================================${NC}"
 
-# 1. Start or verify backend and web dashboard
+# 1. Install browser Native Messaging auto-start & start/verify backend and web dashboard
+chmod +x "$REPO_ROOT/scripts/install-autostart.sh" "$REPO_ROOT/scripts/native-host/focusguard-host.py" 2>/dev/null || true
+"$REPO_ROOT/scripts/install-autostart.sh" || true
 "$REPO_ROOT/scripts/start-all.sh"
 
 # 2. Check and launch macOS Application

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -237,6 +238,36 @@ func main() {
 	// Public Health & Readiness
 	r.Get("/health", health.Handler)
 	r.Get("/api/v1/health", health.Handler)
+	r.Get("/api/lan-info", func(w http.ResponseWriter, r *http.Request) {
+		ips := localLANIPv4s()
+		primaryIP := "127.0.0.1"
+		if len(ips) > 0 {
+			primaryIP = ips[0]
+		}
+		proxyPort := os.Getenv("WEB_PROXY_PORT")
+		if proxyPort == "" {
+			proxyPort = "3001"
+		}
+		lanOrigin := fmt.Sprintf("http://%s:%s", primaryIP, port)
+		lanUrls := make([]string, 0, len(ips)*2)
+		for _, ip := range ips {
+			lanUrls = append(lanUrls, fmt.Sprintf("http://%s:%s/api/v1", ip, port))
+			if proxyPort != port {
+				lanUrls = append(lanUrls, fmt.Sprintf("http://%s:%s/api/v1", ip, proxyPort))
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-cache")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ip":          primaryIP,
+			"port":        port,
+			"primaryMode": "SAME_NETWORK_LAN",
+			"lanOrigin":   lanOrigin,
+			"apiUrl":      fmt.Sprintf("%s/api/v1", lanOrigin),
+			"lanUrls":     lanUrls,
+			"ips":         ips,
+		})
+	})
 	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
 		if db != nil {
 			if pingErr := db.Ping(); pingErr != nil {
@@ -430,15 +461,57 @@ func main() {
 	logger.Info("FocusGuard Server exited cleanly.")
 }
 
+func isVirtualInterfaceName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"utun", "tun", "tap", "bridge", "docker", "veth", "vmnet", "vboxnet", "awdl", "llw", "anpi", "gif", "stf"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func interfaceScore(name string, ip net.IP) int {
+	score := 0
+	lower := strings.ToLower(name)
+	if isVirtualInterfaceName(lower) {
+		score -= 100
+	}
+	if strings.HasPrefix(lower, "en0") || strings.HasPrefix(lower, "wlan") {
+		score += 50
+	} else if strings.HasPrefix(lower, "en") || strings.HasPrefix(lower, "eth") || strings.HasPrefix(lower, "wl") {
+		score += 35
+	}
+	b := ip.To4()
+	if b != nil {
+		switch {
+		case b[0] == 192 && b[1] == 168:
+			score += 30
+		case b[0] == 10:
+			score += 20
+		case b[0] == 172 && b[1] >= 16 && b[1] <= 31:
+			score += 15
+		}
+	}
+	return score
+}
+
 func localLANIPv4s() []string {
-	var ips []string
+	type ipCandidate struct {
+		ip    string
+		score int
+	}
+	var candidates []ipCandidate
 	seen := make(map[string]bool)
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return ips
+		return nil
 	}
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isVirtualInterfaceName(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -451,15 +524,25 @@ func localLANIPv4s() []string {
 				continue
 			}
 			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() {
 				continue
 			}
 			s := ip4.String()
 			if !seen[s] {
 				seen[s] = true
-				ips = append(ips, s)
+				candidates = append(candidates, ipCandidate{
+					ip:    s,
+					score: interfaceScore(iface.Name, ip4),
+				})
 			}
 		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].score > candidates[j].score
+	})
+	ips := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		ips = append(ips, c.ip)
 	}
 	return ips
 }

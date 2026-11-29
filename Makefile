@@ -1,6 +1,6 @@
 # FocusGuard — Production Makefile & Task Automation
 
-.PHONY: all build test run clean docker-up docker-down seed doctor help
+.PHONY: all build test run clean docker-up docker-down seed doctor help install-autostart
 
 SHELL := /bin/bash
 
@@ -20,6 +20,7 @@ help:
 	@echo "  make test-proofs    - Run macOS & Android native proof pipelines"
 	@echo "  make start          - Start full stack locally (Backend :8080, Web :3001)"
 	@echo "  make stop           - Stop all local FocusGuard services"
+	@echo "  make install-autostart - Register Chrome Native Host & macOS Login Auto-Start"
 	@echo "  make docker-up      - Launch production stack via Docker Compose"
 	@echo "  make docker-down    - Tear down Docker Compose containers"
 	@echo "  make package-ext    - Package Chrome/Firefox WebExtension zip bundle"
@@ -69,6 +70,10 @@ start:
 stop:
 	@chmod +x scripts/stop-all.sh 2>/dev/null || true
 	@./scripts/stop-all.sh
+
+install-autostart:
+	@chmod +x scripts/install-autostart.sh scripts/native-host/focusguard-host.py 2>/dev/null || true
+	@./scripts/install-autostart.sh
 
 # Docker Commands
 docker-up:

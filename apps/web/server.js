@@ -5,16 +5,38 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-function getLanIPv4() {
+function isVirtualInterfaceName(name) {
+  const lower = String(name || '').toLowerCase();
+  return /^(utun|tun|tap|bridge|docker|veth|vmnet|vboxnet|awdl|llw|anpi|gif|stf)/.test(lower);
+}
+
+function getLanIPv4Candidates() {
   const nets = os.networkInterfaces();
+  const candidates = [];
   for (const name of Object.keys(nets)) {
+    if (isVirtualInterfaceName(name)) continue;
     for (const iface of nets[name] || []) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        return iface.address;
-      }
+      const isV4 = iface.family === 'IPv4' || iface.family === 4;
+      if (!isV4 || iface.internal) continue;
+      const addr = iface.address || '';
+      if (!addr || addr.startsWith('127.') || addr.startsWith('169.254.')) continue;
+      let score = 0;
+      const lower = name.toLowerCase();
+      if (lower === 'en0' || lower.startsWith('wlan')) score += 50;
+      else if (/^(en|eth|wl)/.test(lower)) score += 35;
+      if (addr.startsWith('192.168.')) score += 30;
+      else if (addr.startsWith('10.')) score += 20;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(addr)) score += 15;
+      candidates.push({ address: addr, score });
     }
   }
-  return '127.0.0.1';
+  candidates.sort((a, b) => b.score - a.score);
+  return [...new Set(candidates.map(c => c.address))];
+}
+
+function getLanIPv4() {
+  const list = getLanIPv4Candidates();
+  return list.length > 0 ? list[0] : '127.0.0.1';
 }
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -68,15 +90,25 @@ function normalizeOrigin(raw) {
 }
 
 function getNetworkInfoPayload() {
-  const ip = getLanIPv4();
+  const ips = getLanIPv4Candidates();
+  const ip = ips[0] || '127.0.0.1';
   const lanOrigin = `http://${ip}:${PORT}`;
   const remoteOrigin = remoteConfig.remoteOrigin || '';
+  const lanUrls = [];
+  for (const candidateIp of ips) {
+    lanUrls.push(`http://${candidateIp}:${PORT}/api/v1`);
+    if (API_PORT && API_PORT !== PORT) {
+      lanUrls.push(`http://${candidateIp}:${API_PORT}/api/v1`);
+    }
+  }
   return {
     ip,
+    ips,
     port: PORT,
     primaryMode: 'SAME_NETWORK_LAN',
     lanOrigin,
     apiUrl: `${lanOrigin}/api/v1`,
+    lanUrls,
     remoteOrigin,
     remoteApiUrl: remoteOrigin ? `${remoteOrigin}/api/v1` : '',
     remoteActive: Boolean(remoteOrigin),

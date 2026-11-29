@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "FocusGuard — Attention Enforcement Engine",
   "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7KkO5KLzLANUn3hwSR4jDh7uqMSrpz54xUWtAEaS93uw653Lmx5KXV5VWbX0Q8qTL3kj4MnpVF0R54iYYaee/Sg9/xeuzdgobJl8Aq06egobPMbJM8693eghuq02xuUJJok5yzy/MZ4D/LCZAHkVX2XBxyjQ1D4U3ydQpQkOWeKYo9Mhfk5x6ftVcB0Cfo4mj8qg8V1J9k88ZhdD0JNZeFYIEW9uVQrK0NIQam5MXdMgVJyMPec9aRpzFB6KzGIehFaA1QcIe5Z6ndEHtZim9AiyTSIJ6dZFied6YYkd7T1GtxuUXOkcrCMUC2cZN0TGnkX94Qv+fDcb/3yMYNBbLwIDAQAB",
   "description": "Production cross-platform attention management and policy enforcement extension.",
   "incognito": "spanning",
   "permissions": [
@@ -11,7 +12,9 @@
     "tabs",
     "storage",
     "idle",
-    "alarms"
+    "alarms",
+    "notifications",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"

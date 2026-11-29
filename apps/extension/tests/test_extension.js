@@ -204,6 +204,49 @@ const focusBlockRes = engine.evaluate('https://twitch.tv');
 assert.strictEqual(focusBlockRes.action, 'BLOCK');
 assert.strictEqual(focusBlockRes.reason, 'Remote Focus Lockdown Active');
 
+// E. Check Standalone Local Category DNR & Expired Focus Session Handling
+const categoryRules = DNRPolicyCompiler.compileDynamicRules([
+  {
+    id: 'local-cat-social',
+    name: 'Local Social Block',
+    enforcementMode: 'BLOCK',
+    isEnabled: true,
+    targets: [{ targetType: 'CATEGORY', targetValue: 'SOCIAL' }]
+  }
+], {});
+assert(categoryRules.some(r => r.condition.urlFilter.includes('instagram.com')), 'Category rule should compile to DNR');
+
+const expiredFocusRules = DNRPolicyCompiler.compileSessionRules({
+  isActive: true,
+  isLocal: true,
+  endsAtMs: Date.now() - 5000,
+  allowedDomains: ['github.com'],
+  blockedDomains: ['youtube.com']
+});
+assert.strictEqual(expiredFocusRules.length, 0, 'Expired local focus session should produce 0 DNR session rules');
+
+engine.setFocusSession({
+  isActive: true,
+  isLocal: true,
+  name: 'Local Focus (25m)',
+  durationMinutes: 25,
+  endsAtMs: Date.now() + 600_000,
+  allowedDomains: ['github.com'],
+  blockedDomains: ['twitch.tv']
+});
+const localFocusRes = engine.evaluate('https://twitch.tv');
+assert.strictEqual(localFocusRes.action, 'BLOCK');
+assert.strictEqual(localFocusRes.reason, 'Local Focus Lockdown Active');
+
+engine.setFocusSession({
+  isActive: true,
+  isLocal: true,
+  endsAtMs: Date.now() - 1000,
+  allowedDomains: ['github.com'],
+  blockedDomains: ['twitch.tv']
+});
+assert.strictEqual(engine.focusSession, null, 'Expired local focus session should clear automatically');
+
 console.log('✓ ExtensionPolicyEngine tests passed successfully.');
 console.log('================================================');
 console.log('ALL BROWSER EXTENSION CORE TESTS PASSED (100%)');

@@ -71,7 +71,14 @@ object FocusPushSocket {
                     val socket = if (wsUri.scheme == "wss") {
                         SSLSocketFactory.getDefault().createSocket(host, port)
                     } else {
-                        Socket().apply {
+                        val lanNet = FocusBackendClient.findLanNetwork(appCtx)
+                        val created = runCatching {
+                            lanNet?.socketFactory?.createSocket()?.apply {
+                                keepAlive = true
+                                connect(InetSocketAddress(host, port), 5_000)
+                            }
+                        }.getOrNull()
+                        created ?: Socket().apply {
                             keepAlive = true
                             connect(InetSocketAddress(host, port), 5_000)
                         }
@@ -111,7 +118,7 @@ object FocusPushSocket {
                     onStateChanged?.invoke()
                     runBlocking {
                         if (FocusBackendClient.discoverBackendUrl(appCtx, skipStoredUrl = true) != null) {
-                            backoffMs = 1_500L
+                            backoffMs = 500L
                         }
                     }
                 } finally {

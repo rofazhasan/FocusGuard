@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,11 +151,39 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                             Text(if (state.remoteLocked) "Locked by Controller" else "Unpair Device")
                         }
                     } else {
+                        LaunchedEffect(Unit) {
+                            state.autoDiscoverServer()
+                        }
                         Text(
                             text = "Enter the 6-character pairing code from the FocusGuard Web Dashboard. If both devices are on the same Wi-Fi, the server is detected automatically — no IP needed.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = when {
+                                    state.isDiscovering -> "🔍 Scanning Wi-Fi for FocusGuard server…"
+                                    state.detectedLanUrl.isNotBlank() -> "🟢 Server found: ${state.detectedLanUrl}"
+                                    else -> "🟡 Server not found yet on Wi-Fi"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.detectedLanUrl.isNotBlank()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { scope.launch { state.autoDiscoverServer() } },
+                                enabled = !state.isDiscovering && !state.isSyncing
+                            ) {
+                                Text(if (state.isDiscovering) "Scanning…" else "Rescan Wi-Fi")
+                            }
+                        }
                         OutlinedTextField(
                             value = pairingCode,
                             onValueChange = { pairingCode = it.uppercase() },

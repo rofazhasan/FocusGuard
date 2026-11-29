@@ -4,7 +4,6 @@
 
 document.addEventListener('DOMContentLoaded', async () => {
   let activeDomain = '';
-  // Query active tab
   if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
     const tabs = await new Promise(resolve => chrome.tabs.query({ active: true, currentWindow: true }, resolve));
     if (tabs && tabs[0] && tabs[0].url) {
@@ -22,76 +21,201 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // Query background service worker for live device, domain usage, and network status
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-    chrome.runtime.sendMessage({ type: 'GET_STATUS', domain: activeDomain }, (status) => {
-      if (status) {
-        const usedSec = status.domainUsedSeconds || 0;
-        const mins = Math.floor(usedSec / 60);
-        const secs = usedSec % 60;
-        const durEl = document.getElementById('active-duration');
-        const limEl = document.getElementById('active-limit');
-        const progEl = document.getElementById('usage-progress');
+  function renderStatus(status) {
+    if (!status) return;
+    const usedSec = status.domainUsedSeconds || 0;
+    const mins = Math.floor(usedSec / 60);
+    const secs = usedSec % 60;
+    const durEl = document.getElementById('active-duration');
+    const limEl = document.getElementById('active-limit');
+    const progEl = document.getElementById('usage-progress');
 
-        if (durEl) durEl.textContent = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
-        if (status.domainEval && status.domainEval.limitMinutes > 0) {
-          const limMins = status.domainEval.limitMinutes;
-          if (limEl) limEl.textContent = `/ ${limMins}m daily`;
-          const pct = Math.min(100, Math.round((usedSec / (limMins * 60)) * 100));
-          if (progEl) progEl.style.width = `${pct}%`;
-        } else if (status.domainEval && status.domainEval.action === 'BLOCK') {
-          if (limEl) limEl.textContent = '/ Restricted';
-          if (progEl) progEl.style.width = '100%';
-        } else {
-          if (limEl) limEl.textContent = '/ Uncapped';
-          if (progEl) progEl.style.width = activeDomain ? '12%' : '0%';
-        }
-        const netBadge = document.getElementById('net-badge');
-        if (netBadge) {
-          netBadge.textContent = status.networkState || 'ONLINE';
-          if (status.networkState === 'ONLINE') {
-            netBadge.style.color = '#34d399';
-            netBadge.style.borderColor = 'rgba(16, 185, 129, 0.3)';
-          } else if (status.networkState === 'RECONNECTING' || status.networkState === 'SYNCING') {
-            netBadge.style.color = '#38bdf8';
-            netBadge.style.borderColor = 'rgba(56, 189, 248, 0.3)';
-          } else {
-            netBadge.style.color = '#f59e0b';
-            netBadge.style.borderColor = 'rgba(245, 158, 11, 0.3)';
-          }
-        }
+    if (durEl) durEl.textContent = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+    if (status.domainEval && status.domainEval.limitMinutes > 0) {
+      const limMins = status.domainEval.limitMinutes;
+      if (limEl) limEl.textContent = `/ ${limMins}m daily`;
+      const pct = Math.min(100, Math.round((usedSec / (limMins * 60)) * 100));
+      if (progEl) progEl.style.width = `${pct}%`;
+    } else if (status.domainEval && status.domainEval.action === 'BLOCK') {
+      if (limEl) limEl.textContent = '/ Restricted';
+      if (progEl) progEl.style.width = '100%';
+    } else {
+      if (limEl) limEl.textContent = '/ Uncapped';
+      if (progEl) progEl.style.width = activeDomain ? '12%' : '0%';
+    }
 
-        const devDisplay = document.getElementById('device-id-display');
-        if (devDisplay) {
-          const rawId = status.deviceId || 'ext_node';
-          const shortId = rawId.length > 18 ? rawId.substring(0, 16) + '...' : rawId;
-          devDisplay.textContent = `ID: ${shortId}`;
-        }
+    const quickBox = document.getElementById('site-quick-actions');
+    if (quickBox) {
+      quickBox.style.display = activeDomain ? 'flex' : 'none';
+    }
 
-        const pairingBadge = document.getElementById('pairing-badge');
-        const pairingForm = document.getElementById('pairing-form');
-        const isPaired = status.pairingStatus === 'PAIRED';
-
-        if (pairingBadge) {
-          pairingBadge.textContent = isPaired ? 'PAIRED' : 'UNPAIRED';
-          pairingBadge.style.color = isPaired ? '#34d399' : '#f59e0b';
-        }
-
-        if (pairingForm) {
-          pairingForm.style.display = isPaired ? 'none' : 'block';
-        }
-
-        // Focus session status
-        const focus = status.focusSession;
-        if (focus && focus.isActive) {
-          document.getElementById('focus-badge').textContent = 'LOCKDOWN';
-          document.getElementById('focus-badge').style.background = 'rgba(239, 68, 68, 0.2)';
-          document.getElementById('focus-badge').style.color = '#f87171';
-          document.getElementById('focus-desc').textContent = `${focus.name || 'Remote Focus'} is active (${focus.durationMinutes || 45}m). Distracting sites are blocked.`;
-        }
+    const netBadge = document.getElementById('net-badge');
+    if (netBadge) {
+      const isOnline = status.networkState === 'ONLINE' || status.serverAvailable;
+      netBadge.textContent = isOnline ? 'SERVER SYNCED' : 'STANDALONE';
+      if (isOnline) {
+        netBadge.style.color = '#34d399';
+        netBadge.style.borderColor = 'rgba(16, 185, 129, 0.3)';
+      } else {
+        netBadge.style.color = '#38bdf8';
+        netBadge.style.borderColor = 'rgba(56, 189, 248, 0.35)';
       }
-    });
+    }
+
+    const devDisplay = document.getElementById('device-id-display');
+    if (devDisplay) {
+      const count = status.policiesCount || 0;
+      const localCount = (status.localPolicies || []).filter(p => p.isEnabled !== false).length;
+      devDisplay.textContent = `Rules: ${count} active (${localCount} local)`;
+    }
+
+    const pairingBadge = document.getElementById('pairing-badge');
+    const pairingForm = document.getElementById('pairing-form');
+    const isPaired = status.pairingStatus === 'PAIRED';
+
+    if (pairingBadge) {
+      if (isPaired) {
+        pairingBadge.textContent = 'PAIRED';
+        pairingBadge.style.color = '#34d399';
+      } else if (status.serverAvailable) {
+        pairingBadge.textContent = 'UNPAIRED';
+        pairingBadge.style.color = '#f59e0b';
+      } else {
+        pairingBadge.textContent = 'LOCAL ONLY';
+        pairingBadge.style.color = '#38bdf8';
+      }
+    }
+
+    const autostartBox = document.getElementById('autostart-box');
+    const autostartMsg = document.getElementById('autostart-msg');
+    if (autostartBox) {
+      autostartBox.style.display = status.serverAvailable ? 'none' : 'block';
+    }
+    if (!status.serverAvailable && status.nativeHostError && autostartMsg) {
+      autostartMsg.style.display = 'block';
+      autostartMsg.textContent = `Run ./scripts/install-autostart.sh once (${status.nativeHostError})`;
+    }
+
+    if (pairingForm) {
+      pairingForm.style.display = (!isPaired && status.serverAvailable) ? 'block' : 'none';
+    }
+
+    const focus = status.focusSession;
+    const focusStart = document.getElementById('focus-start-controls');
+    const focusStop = document.getElementById('focus-stop-controls');
+    const focusBadge = document.getElementById('focus-badge');
+    const focusDesc = document.getElementById('focus-desc');
+
+    if (focus && focus.isActive && (!focus.endsAtMs || Date.now() < focus.endsAtMs)) {
+      const minsLeft = focus.endsAtMs ? Math.max(1, Math.ceil((focus.endsAtMs - Date.now()) / 60000)) : (focus.durationMinutes || 45);
+      if (focusBadge) {
+        focusBadge.textContent = focus.isLocal ? `ACTIVE (${minsLeft}m)` : 'LOCKDOWN';
+        focusBadge.style.background = 'rgba(239, 68, 68, 0.2)';
+        focusBadge.style.color = '#f87171';
+      }
+      if (focusDesc) {
+        focusDesc.textContent = `${focus.name || 'Focus Mode'} active (${minsLeft}m left). Distracting sites are blocked locally.`;
+      }
+      if (focusStart) focusStart.style.display = 'none';
+      if (focusStop) focusStop.style.display = focus.isLocal ? 'block' : 'none';
+    } else {
+      if (focusBadge) {
+        focusBadge.textContent = 'Standby';
+        focusBadge.style.background = 'rgba(99, 102, 241, 0.2)';
+        focusBadge.style.color = '#a5b4fc';
+      }
+      if (focusDesc) {
+        focusDesc.textContent = 'Start a local Focus Session anytime — no external server needed.';
+      }
+      if (focusStart) focusStart.style.display = 'flex';
+      if (focusStop) focusStop.style.display = 'none';
+    }
   }
+
+  function refreshStatus() {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage({ type: 'GET_STATUS', domain: activeDomain }, renderStatus);
+    }
+  }
+
+  refreshStatus();
+
+  // Auto-ensure local server is running when popup opens if offline
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+    chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' }, () => refreshStatus());
+  }
+
+  document.getElementById('btn-autostart-server')?.addEventListener('click', () => {
+    const btn = document.getElementById('btn-autostart-server');
+    const msg = document.getElementById('autostart-msg');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Starting local server…';
+    }
+    chrome.runtime.sendMessage({ type: 'ENSURE_SERVER' }, (res) => {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '⚡ Auto-Start Local Server (:8080 / :3001)';
+      }
+      if (msg) {
+        msg.style.display = 'block';
+        msg.textContent = res?.ok ? '✓ Local server started!' : (res?.error || 'Could not start server automatically.');
+      }
+      refreshStatus();
+    });
+  });
+
+  const siteMsg = document.getElementById('site-action-msg');
+  document.getElementById('btn-block-site')?.addEventListener('click', () => {
+    if (!activeDomain) return;
+    chrome.runtime.sendMessage({
+      type: 'ADD_LOCAL_POLICY',
+      targetType: 'WEBSITE',
+      targetValue: activeDomain,
+      enforcementMode: 'BLOCK',
+      limitMinutes: 0
+    }, (res) => {
+      if (siteMsg) {
+        siteMsg.style.display = 'block';
+        siteMsg.textContent = res?.success ? `✓ Blocked ${activeDomain} locally` : (res?.error || 'Failed');
+      }
+      refreshStatus();
+    });
+  });
+
+  document.getElementById('btn-limit-site')?.addEventListener('click', () => {
+    if (!activeDomain) return;
+    chrome.runtime.sendMessage({
+      type: 'ADD_LOCAL_POLICY',
+      targetType: 'WEBSITE',
+      targetValue: activeDomain,
+      enforcementMode: 'BLOCK',
+      limitMinutes: 15
+    }, (res) => {
+      if (siteMsg) {
+        siteMsg.style.display = 'block';
+        siteMsg.textContent = res?.success ? `✓ Set 15m/day limit for ${activeDomain}` : (res?.error || 'Failed');
+      }
+      refreshStatus();
+    });
+  });
+
+  document.querySelectorAll('.btn-focus-dur').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.getAttribute('data-mins')) || 25;
+      chrome.runtime.sendMessage({ type: 'START_LOCAL_FOCUS', durationMinutes: mins }, () => refreshStatus());
+    });
+  });
+
+  document.getElementById('btn-stop-focus')?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'STOP_LOCAL_FOCUS' }, () => refreshStatus());
+  });
+
+  document.getElementById('btn-manage-rules')?.addEventListener('click', () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.openOptionsPage) {
+      chrome.runtime.openOptionsPage();
+    }
+  });
 
   // Handle Pairing Form Submission
   const btnSubmitPair = document.getElementById('btn-submit-pair');

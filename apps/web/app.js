@@ -1128,18 +1128,15 @@ function renderDeviceScreenTimesGrid(deviceList) {
         </div>
         ${apps.length > 0 ? `
           <div style="display:flex;flex-direction:column;gap:6px;">
-            ${apps.map(a => {
-              const appTitle = a.name || a.appName || a.targetValue || "App";
-              const appSec = a.usedSeconds ?? a.totalSeconds ?? 0;
-              return `
+            ${apps.map(a => `
               <div class="screentime-app-row">
                 <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  ${renderAppIconHtml({ name: appTitle, icon: a.icon }, 24)}
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(appTitle)}</span>
+                  ${renderAppIconHtml(a, 24)}
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(a.appName || "App")}</span>
                 </div>
-                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(appSec))}</span>
+                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(a.totalSeconds))}</span>
               </div>
-            `; }).join("")}
+            `).join("")}
           </div>
         ` : `<div style="font-size:12px;color:var(--text-muted);">No app screen time recorded yet today.</div>`}
         ${safeId ? `<button class="btn btn-xs btn-outline" style="margin-top:auto;" onclick="window.inspectDeviceApps('${safeId}')">Manage Apps & Shield</button>` : ""}
