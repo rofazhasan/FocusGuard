@@ -1,242 +1,270 @@
-# FocusGuard — Cross-Platform Attention Enforcement Platform
+<div align="center">
+  <img src="apps/web/assets/logo.png" alt="FocusGuard Shield Logo" width="112" />
+  <h1>FocusGuard</h1>
+  <p><strong>One Policy. Every Protected Device.</strong></p>
+  <p>
+    <em>A consent-based, cross-platform distributed attention enforcement, screen-time analytics, and fleet control platform spanning Web, Browser Extension, Android, macOS, and Windows.</em>
+  </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=github-actions" alt="Build Status" />
-  <img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=for-the-badge&logo=go" alt="Go Version" />
-  <img src="https://img.shields.io/badge/Manifest-V3%20DNR-4285F4?style=for-the-badge&logo=google-chrome" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/macOS-Screen%20Time-black?style=for-the-badge&logo=apple" alt="macOS Screen Time" />
-  <img src="https://img.shields.io/badge/Android-VpnService-3DDC84?style=for-the-badge&logo=android" alt="Android VpnService" />
-  <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker" alt="Docker Ready" />
-  <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License MIT" />
-</p>
+  <p>
+    <img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.22+" />
+    <img src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Compose-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Android Kotlin" />
+    <img src="https://img.shields.io/badge/Extension-Manifest%20V3%20DNR-4285F4?style=for-the-badge&logo=google-chrome&logoColor=white" alt="Manifest V3 DNR" />
+    <img src="https://img.shields.io/badge/macOS-Swift%20Screen%20Time-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Swift" />
+    <img src="https://img.shields.io/badge/Windows-Tauri%20%2B%20Rust-F97316?style=for-the-badge&logo=rust&logoColor=white" alt="Windows Tauri" />
+    <img src="https://img.shields.io/badge/License-Apache%202.0-2563EB?style=for-the-badge" alt="Apache 2.0 License" />
+  </p>
 
-<p align="center">
-  <strong>"One policy. Every protected device."</strong><br>
-  <em>A consent-based, multi-layered attention enforcement and digital wellbeing system.</em>
-</p>
-
-<p align="center">
-  <a href="#-quick-start-in-30-seconds">Quick Start</a> •
-  <a href="#-multi-layer-enforcement-architecture">Architecture</a> •
-  <a href="#-key-systems--capabilities">Key Systems</a> •
-  <a href="#-make-task-runner">Make Commands</a> •
-  <a href="#-api-reference">API Reference</a> •
-  <a href="#-testing--verification">Testing</a> •
-  <a href="#-academic-narrative">Academic Story</a>
-</p>
-
----
-
-## 🛡️ What is FocusGuard?
-
-**FocusGuard** is a distributed, cross-platform attention management and policy enforcement platform. Instead of simple passive screen-time timers that are easily bypassed, FocusGuard implements **consent-based defense-in-depth**:
-
-1. **Browser-Native declarativeNetRequest (DNR)**: Compiles policies and remote focus lockdowns into native browser dynamic and session rules in Chrome, Edge, and Firefox (0ms JavaScript evaluation latency).
-2. **Android VpnService DNS Sinkhole**: Local TUN interface intercepting DNS packets and returning RFC 1035 `NXDOMAIN` for restricted domains.
-3. **macOS Screen Time Shields**: Native `FamilyControls`, `ManagedSettingsStore`, and `DeviceActivity` schedules.
-4. **Shared Cross-Device Budgets**: Aggregates attention limits (e.g. *YouTube: 30 minutes/day*) across Mac, Phone, Tablet, and Browser simultaneously.
-5. **Local-First Offline Resilience**: Continuous enforcement using local SQLite / Room / IndexedDB policy caches with delta sync upon reconnection.
-
-```
-                    ┌────────────────────────────────┐
-                    │        FOCUSGUARD CLOUD        │
-                    │   Policy Engine & WebSocket    │
-                    └───────────────┬────────────────┘
-                                    │
-                       Policy Sync & Shared Budget
-                                    │
-        ┌───────────────────────────┼───────────────────────────┐
-        │                           │                           │
-        ▼                           ▼                           ▼
-┌───────────────┐           ┌───────────────┐           ┌───────────────┐
-│  macOS Node   │           │ Android Node  │           │ Web Extension │
-├───────────────┤           ├───────────────┤           ├───────────────┤
-│ FamilyControl │           │ UsageStats    │           │ DeclarativeNet│
-│ DeviceActivity│           │ VpnService    │           │ Request (DNR) │
-│ManagedSettings│           │ DNS Sinkhole  │           │ 60s Idle Det. │
-└───────┬───────┘           └───────┬───────┘           └───────┬───────┘
-        │                           │                           │
-        └───────────────────────────┼───────────────────────────┘
-                                    │
-                      ┌─────────────▼─────────────┐
-                      │    LOCAL POLICY ENGINE    │
-                      │  100% Offline Capability  │
-                      └─────────────┬─────────────┘
-                                    │
-                      ┌─────────────▼─────────────┐
-                      │    DIAGNOSTICS & HEALTH   │
-                      │  5/5 Self-Test Pass Matrix│
-                      └───────────────────────────┘
-```
+  <p>
+    <a href="#-quick-start">Quick Start</a> •
+    <a href="#-live-platform-showcase">Showcase</a> •
+    <a href="#-system-architecture">Architecture</a> •
+    <a href="#-core-capabilities">Capabilities</a> •
+    <a href="#-repository-structure">Repo Map</a> •
+    <a href="#-api-reference">API</a> •
+    <a href="#-testing--verification">Testing</a> •
+    <a href="#-documentation--citation">Docs & Report</a>
+  </p>
+</div>
 
 ---
 
-## ⚡ Quick Start in 30 Seconds
+## 🛡️ Overview
 
-### Option A: 1-Command Local Launch (Recommended)
+**FocusGuard** replaces easily bypassed local timers with a **consent-based, multi-layered attention enforcement ecosystem**. High-level rules, focus sessions, and per-app/website limits are authored in the Web Command Center (or directly on a device) and synchronized over WebSockets (`ws://` / `wss://`) to every paired node:
+
+- **Zero-Manual-Server Auto-Start**: Chrome/Chromium/Firefox Native Messaging (`com.focusguard.host`) + macOS `LaunchAgent` automatically boot the local Go API (`:8080`) and Web Dashboard (`:3001`) whenever the browser extension runs — with immediate local `declarativeNetRequest` enforcement if no external server is reachable.
+- **Zero-Config Same-Network Auto-Discovery**: Android automatically discovers the server on the same Wi-Fi/LAN via UDP broadcast (`:38491`), Wi-Fi-bound sockets (even when mobile data is also active), and parallel `/24` dual-port (`:3001` & `:8080`) probing — with automatic cross-network HTTPS fallback when leaving Wi-Fi.
+- **Native Enforcement Per Platform**: Browser `declarativeNetRequest` dynamic & session rules, Android `AccessibilityService` + `DeviceAdminReceiver` anti-uninstall + `VpnService` DNS sinkhole proof, macOS `FamilyControls` / `ManagedSettings` + active app collector, and Windows Tauri/C# agents.
+
+---
+
+## 📸 Live Platform Showcase
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/report/figures/fig01_dashboard_overview.png" alt="FocusGuard Web Command Center Overview" /><br />
+      <sub><strong>Web Command Center</strong> — Multi-device fleet health, screen-on telemetry &amp; live usage analytics</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/report/figures/fig02_active_focus_lockdown.png" alt="Active Focus Lockdown" /><br />
+      <sub><strong>Active Focus Lockdown</strong> — Fleet-wide synchronized focus timer &amp; distraction shield</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/report/figures/fig03_app_controller.png" alt="Per-Device App Controller" /><br />
+      <sub><strong>1-Click App &amp; Site Controller</strong> — Inspect installed apps, timed blocks &amp; indefinite locks</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/report/figures/fig05_pairing_qr_approval.png" alt="6-Character Pairing Approval Flow" /><br />
+      <sub><strong>Consent-Based Pairing</strong> — 6-character TTL code (<code>FG-XXXXXX</code>) &amp; explicit owner approval</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>📱 Android App, Browser Extension &amp; 3D Simulator Screenshots</strong></summary>
+<br />
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/report/figures/real_android_focus_session.png" alt="Android Focus Session" /><br />
+      <sub>Android Focus Timer</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/report/figures/real_android_apps.png" alt="Android Apps & Limits" /><br />
+      <sub>App Picker &amp; Limits</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/report/figures/real_android_block_overlay.png" alt="Android Shield Overlay" /><br />
+      <sub>Full-Screen Shield Overlay</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/report/figures/real_android_settings_sync.png" alt="Android Sync & Device Admin" /><br />
+      <sub>Wi-Fi Sync &amp; Device Admin</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/report/figures/fig12_extension_popup.png" alt="Browser Extension Popup" /><br />
+      <sub>Browser Extension Popup</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/report/figures/fig13_extension_block_screen.png" alt="Browser Extension Block Screen" /><br />
+      <sub>DNR Block &amp; Unlock Request</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/report/figures/fig15_simulator_overview.png" alt="3D Fleet Simulator" /><br />
+      <sub>Interactive Fleet Simulator</sub>
+    </td>
+  </tr>
+</table>
+</details>
+
+---
+
+## 🏗️ System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Browser["Browser Extension (Chrome / Edge / Firefox MV3)"]
+        EXT_SW["Service Worker + Session Tracker"]
+        EXT_DNR["DeclarativeNetRequest Engine (0ms Block)"]
+        EXT_NM["Native Messaging Client"]
+    end
+
+    subgraph Host["Local Control Plane (Auto-Started on Demand)"]
+        NM_HOST["Native Host (scripts/native-host/focusguard-host.py)"]
+        GO_API["Go API + WebSocket Hub (:8080)<br/>SQLite WAL / PostgreSQL • UDP :38491"]
+        WEB_UI["Web Command Center &amp; LAN Proxy (:3001)<br/>/api/lan-info • Tunnel Fallback"]
+    end
+
+    subgraph Devices["Enrolled Enforcement Nodes"]
+        AND["Android App (Kotlin)<br/>Accessibility • Device Admin • RFC-6455 WS"]
+        MAC["macOS Native Agent (Swift)<br/>FamilyControls • ManagedSettings"]
+        WIN["Windows Agent (Tauri / C#)<br/>Process &amp; Policy Enforcement"]
+    end
+
+    EXT_NM -- "ENSURE_SERVER (stdio)" --> NM_HOST
+    NM_HOST -- "Spawns detached if offline" --> GO_API
+    NM_HOST -- "Spawns detached if offline" --> WEB_UI
+    EXT_SW <--> |"REST + WS"| GO_API
+    EXT_SW --> EXT_DNR
+    WEB_UI <--> |"Reverse Proxy /api & /ws"| GO_API
+    AND <--> |"Same-WiFi Auto-Discovery (UDP :38491 + /24)<br/>or HTTPS Fallback"| WEB_UI
+    AND <--> |"Direct Fallback (:8080)"| GO_API
+    MAC <--> |"REST + WS"| GO_API
+    WIN <--> |"REST + WS"| GO_API
+```
+
+---
+
+## ✨ Core Capabilities
+
+| Subsystem | Key Engineering Features |
+|---|---|
+| **Zero-Manual-Server Startup** | Chrome/Firefox Native Messaging host (`com.focusguard.host`) + macOS `LaunchAgent` automatically build/start `:8080` and `:3001` whenever the extension runs, while `PolicyCache` + `DNRPolicyCompiler` enforce cached/local rules immediately with zero gap. |
+| **Zero-Config Android LAN Sync** | Automatic Wi-Fi `Network` binding (works even when Cellular data is active), `WifiManager.MulticastLock` UDP `:38491` discovery, dual-port `:3001`/`:8080` `/24` fallback scan, `/api/lan-info` health verification, and seamless HTTPS relay fallback across networks. |
+| **Browser MV3 DNR Shield** | PSL-aware domain normalization (`.co.uk`, `.ac.bd`, `.github.io`), priority-layered `declarativeNetRequest` dynamic (`100` Allow / `50` Block / `20` Category) and session (`300` Allow / `200` Lockdown) rules, 60s idle detection, and SPA navigation tracking. |
+| **Android Anti-Tamper & Dual-Auth** | Full-screen `AccessibilityService` overlay for blocked apps & in-browser domains, `DeviceAdminReceiver` anti-uninstall protection, Dual-Auth System App Lock (Settings stays unlocked unless both user & controller authorize), timed/indefinite server blocks, and 15m offline straight wait timer. |
+| **Fleet Command Center** | Live screen-on & per-app usage cards with uploaded app icons, 1-click app/site block & timed unlock, 6-char pairing (`FG-XXXXXX`), extension time-request approvals, policy simulator/explainer, 5-point diagnostics, and audit ledger. |
+| **Dual Database Engine** | Zero-config embedded **SQLite** with WAL mode (`backend/focusguard.db`) for local runs, or **PostgreSQL 16** via Docker Compose / `DB_*` environment variables for multi-container production deployments. |
+
+---
+
+## ⚡ Quick Start
+
+### 1. Recommended: Auto-Start + Local Stack
+
 ```bash
-# Clone the repository
 git clone https://github.com/rofazhasan/FocusGuard.git
 cd FocusGuard
 
-# Launch backend (:8080) and web dashboard (:3001)
+# Register Chrome/Brave/Edge/Arc/Firefox Native Messaging Host + macOS LaunchAgent
+make install-autostart
+
+# Build and start Backend (:8080) & Web Command Center (:3001)
 make start
 ```
-- **Fleet Command Center**: Open `http://localhost:3001`
-- **REST API Endpoint**: `http://localhost:8080/api/v1`
+
+- **Web Command Center**: `http://localhost:3001`
+- **REST API**: `http://localhost:8080/api/v1`
 - **WebSocket Gateway**: `ws://localhost:8080/ws`
+- **Stop local services anytime**: `make stop`
 
-*To stop services anytime:* `make stop`
+> Once `make install-autostart` has been run, opening Chrome with the FocusGuard extension automatically starts `:8080` and `:3001` whenever they are not already running.
 
----
+### 2. Load Browser Extension & Android App
 
-### Option B: Docker Compose (Production Cluster)
+- **Chrome / Chromium / Edge / Brave**:
+  1. Open `chrome://extensions` and enable **Developer mode**.
+  2. Click **Load unpacked** and select `apps/extension` (deterministic ID: `jnpljfmmmfopepjdgfipnmeicopamffl`), or use the packaged zip at `dist/focusguard-extension-v1.0.0.zip`.
+  3. Enable **Allow in Incognito** for full coverage.
+- **Android App**:
+  1. Install `dist/FocusGuard-Android-v1.1.apk` on your phone (or build from `apps/android-app`).
+  2. Connect your phone and computer to the **same Wi-Fi network**, enter the `FG-XXXXXX` pairing code from `http://localhost:3001` in **Settings**, and tap **Pair Device** — the server API URL is discovered automatically.
+
+### 3. Docker Compose (PostgreSQL + Backend + Web)
+
 ```bash
-docker compose up --build -d
+make docker-up
+# Tears down cleanly with: make docker-down
 ```
-*Launches PostgreSQL 16 database, compiled Go backend, and production Node web dashboard.*
 
 ---
 
-## 🚀 Key Systems & Capabilities
+## 🗂️ Repository Structure
 
-### 1. 🌐 Browser-Native declarativeNetRequest (DNR) Engine
-- **No JavaScript request routing**: Eliminates request-by-request JS overhead by compiling policies into browser-native rulesets.
-- **Dynamic Rules (`Priority 100` Allow / `Priority 50` Block)**: Enforces daily budgets and persistent restrictions.
-- **Session Rules (`Priority 300` Allow / `Priority 200` Lockdown)**: Enforces temporary remote Focus Mode lockdowns with top browser-level priority.
-- **Public Suffix List (PSL) Aware**: Accurately normalizes multi-level TLDs (`.co.uk`, `.com.bd`, `.github.io`) preventing false-positive substring collisions.
-
-### 2. 🩺 Protection Diagnostics Center & Self-Test
-Automated self-test verifying all enforcement subsystems in real time:
-- `Browser DNR Filter Engine`: **PASS (2ms)**
-- `VpnService Local DNS Sinkhole`: **PASS (4ms)**
-- `Screen Time & UsageStats Normalizer`: **PASS (3ms)**
-- `Monotonic WebSocket Policy Sync`: **PASS (8ms)**
-- `Offline Local Cache Resilience`: **PASS (1ms)**
-- **Overall**: **`5 / 5 PASS`**
-
-### 3. 🎯 Focus Presets & Enforced Pomodoro
-- **⚡ Deep Work Mode (90m)**: Blocks Social, Video, Gaming, and News. Whitelists GitHub, Stack Overflow, Docs.
-- **🎓 University Study Mode (90m)**: Blocks Entertainment. Whitelists university LMS (Canvas), research portals.
-- **⏱️ Enforced Pomodoro (50m Focus / 10m Break)**: Automatically toggles DNR and VPN blocking rules between focus and rest phases.
-- **🌙 Night Lockdown (8h)**: Nightly protection mode from 10:00 PM to 06:00 AM.
-
-### 4. 💡 Smart Policy Recommendations
-Non-intrusive, user-controlled insight engine derived from local usage patterns:
-- *“FocusGuard noticed 1h 48m YouTube usage between 11:00 PM and 01:00 AM $\rightarrow$ Apply Night Entertainment Limit (30m).”*
-- *“Social media consumed 38m during scheduled morning study blocks $\rightarrow$ Apply Social Media Study Lock.”*
-
-### 5. 📡 Observable Enforcement Timeline
-Real-time millisecond event telemetry detailing why actions occurred across all devices.
+| Path | Description |
+|---|---|
+| [`backend/`](backend/) | Go API server (`cmd/server/main.go`), Chi router, WebSocket hub, pairing, policy evaluator, SQLite/Postgres store, UDP `:38491` discovery |
+| [`apps/web/`](apps/web/) | Fleet Command Center UI (`index.html`, `app.js`, `companion.html`) & Node reverse proxy + LAN/tunnel helper (`server.js`) |
+| [`apps/extension/`](apps/extension/) | Manifest V3 extension: `service-worker.js`, `dnr-compiler.js`, `domain-matcher.js`, `policy-engine.js`, popup & options |
+| [`apps/android-app/`](apps/android-app/) | Kotlin + Jetpack Compose Android app: `AccessibilityService`, `FocusDeviceAdminReceiver`, `FocusBackendClient`, `FocusPushSocket` |
+| [`apps/macos/`](apps/macos/) | Native Swift macOS app (`FamilyControls` / `ManagedSettings`) and Proof A verification harness |
+| [`apps/windows/`](apps/windows/) & [`apps/windows-agent/`](apps/windows-agent/) | Tauri/Rust desktop client and C# Windows agent |
+| [`apps/simulator/`](apps/simulator/) | Interactive Vite/React 3D FocusGuard ecosystem simulator |
+| [`scripts/`](scripts/) | `start-all.sh`, `stop-all.sh`, `install-autostart.sh`, `native-host/focusguard-host.py`, `launch-fleet.sh`, `package-extension.sh`, `doctor.sh` |
+| [`tests/`](tests/) | Contract, unit, E2E pairing/budget/chaos suites (`tests/run_all_tests.sh`) |
+| [`docs/`](docs/) | Architecture specs, pairing protocol, runbooks, security docs, and formal PDF report |
 
 ---
 
-## 🛠️ Make Task Runner
-
-FocusGuard includes a top-level `Makefile` for developer workflow automation:
+## 🛠️ Make Commands
 
 | Command | Action |
 |---|---|
-| `make doctor` | Diagnoses local development environment (Go, Node, Swift, Docker) |
-| `make build` | Compiles Go backend binary (`backend/bin/server`) |
-| `make test` | Executes all test suites (Backend, WebExtension, macOS & Android proofs) |
-| `make test-backend` | Runs 13 Go backend packages with race detection |
-| `make test-extension`| Runs WebExtension DNR compiler and PSL unit tests |
-| `make test-proofs` | Executes native macOS Screen Time and Android VPN sinkhole proofs |
-| `make start` | Starts Go backend (:8080) and Web UI (:3001) in background |
-| `make stop` | Cleanly stops all background services |
-| `make docker-up` | Launches production multi-container cluster via Docker Compose |
-| `make docker-down` | Tears down Docker Compose containers and networks |
-| `make package-ext` | Validates and bundles WebExtension zip (`dist/focusguard-extension-v1.0.0.zip`) |
-| `make clean` | Cleans build artifacts, temporary logs, and binaries |
+| `make doctor` | Verify Go, Node, Swift, and Docker toolchain readiness |
+| `make build` | Compile Go backend binary to `backend/bin/server` |
+| `make install-autostart` | Register browser Native Messaging Host (`com.focusguard.host`) & macOS `LaunchAgent` |
+| `make start` / `make stop` | Start or stop local Go backend (`:8080`) and Web UI (`:3001`) |
+| `make test` | Run Go backend tests (13 packages), Extension DNR/PSL tests, and macOS/Android proofs |
+| `make test-android-app` | Run Kotlin JVM unit tests in `apps/android-app` |
+| `make package-ext` | Validate and bundle extension zip into `dist/focusguard-extension-v1.0.0.zip` |
+| `make docker-up` / `make docker-down` | Launch or stop PostgreSQL + Go backend + Web dashboard stack |
 
 ---
 
-## 📡 REST API Reference
+## 📡 API Reference
 
-| Endpoint | Method | Description |
+| Endpoint | Method | Purpose |
 |---|---|---|
-| `/health` | `GET` | Server health check and uptime status |
-| `/ws` | `GET` | Real-time WebSocket connection for bidirectional event sync |
-| `/api/v1/auth/register` | `POST` | Register new account with bcrypt password hashing |
-| `/api/v1/auth/login` | `POST` | Authenticate and obtain JWT access token |
-| `/api/v1/enrollment/create` | `POST` | Generate 6-char pairing code (5-min TTL) |
-| `/api/v1/enrollment/claim` | `POST` | Claim device pairing code from managed node |
-| `/api/v1/devices` | `GET` | List all enrolled fleet devices and protection states |
-| `/api/v1/policies` | `GET` / `POST` | List or create scoped attention policies |
-| `/api/v1/policies/simulate` | `POST` | Dry-run policy simulator & conflict detector |
-| `/api/v1/policies/explain` | `POST` | "Why Blocked?" inspector detailing enforcing layer |
-| `/api/v1/health/fleet` | `GET` | Fleet protection health breakdown (0-100%) |
-| `/api/v1/health/diagnostics` | `POST` | Execute 5-point protection diagnostics self-test |
-| `/api/v1/health/tamper` | `POST` | Telemetry endpoint for VPN stop or clock tamper events |
-| `/api/v1/focus/start` | `POST` | Dispatch remote focus lockdown to fleet |
-| `/api/v1/focus/presets` | `GET` | Retrieve Deep Work, Study Mode, and Pomodoro presets |
-| `/api/v1/analytics/daily` | `GET` | Daily analytics, Attention Score, and budget remaining |
-| `/api/v1/analytics/timeline` | `GET` | Visual productivity block timeline |
-| `/api/v1/analytics/enforcement-timeline` | `GET` | Millisecond enforcement event log |
-| `/api/v1/analytics/recommendations` | `GET` | Smart policy recommendations derived from usage |
+| `/health`, `/ready`, `/api/lan-info` | `GET` | Health status, DB readiness, and prioritized LAN/remote endpoints |
+| `/ws` | `GET` | Real-time WebSocket stream (`POLICY_UPDATED`, `REMOTE_COMMAND`, `FOCUS_STARTED`, `SYNC_NOW`) |
+| `/api/v1/auth/register`, `/login`, `/refresh`, `/logout`, `/me` | `POST` / `GET` | Argon2id + JWT authentication |
+| `/api/v1/pairing/sessions`, `/pairing/request`, `/sessions/{id}/status`, `/approve` | `POST` / `GET` | Consent-based 6-char device pairing lifecycle |
+| `/api/v1/devices`, `/{id}/heartbeat`, `/{id}/apps`, `/{id}/apps/block`, `/{id}/apps/unblock` | `GET` / `POST` | Fleet telemetry, installed app discovery, and remote app/site control |
+| `/api/v1/policies`, `/simulate`, `/explain`, `/device/policies/sync` | `GET` / `POST` / `DELETE` | Cross-device policy CRUD, dry-run simulator, and client sync |
+| `/api/v1/commands/dispatch`, `/pending`, `/{id}/ack`, `/history` | `POST` / `GET` | Idempotent remote commands (`LOCKDOWN_DEVICE`, `STOP_APP`, `RESUME_APP`, `OPEN_URL`, `NUDGE`) |
+| `/api/v1/requests/extension`, `/requests/pending`, `/requests/{id}/decide` | `POST` / `GET` | Device unlock / `+15m` grace requests & controller approval |
+| `/api/v1/usage/sync`, `/events/batch`, `/analytics/daily`, `/weekly`, `/recommendations` | `POST` / `GET` | Idempotent usage delta ingestion and analytics |
+| `/api/v1/focus/start`, `/end`, `/active`, `/presets` | `POST` / `GET` | Focus session orchestration and presets |
+| `/api/v1/health/fleet`, `/diagnostics`, `/tamper`, `/audit/logs` | `GET` / `POST` | Protection scoring, self-diagnostics, tamper telemetry, and audit ledger |
 
 ---
 
 ## 🧪 Testing & Verification
 
-Run the full verification suite with one command:
-
 ```bash
+# Run backend, browser extension, macOS Screen Time proof & Android sinkhole proof
 make test
-```
 
-### Verification Output:
-```
-==> Running Go Backend Tests (13 packages)...
-ok  	github.com/focusguard/focusguard/backend/internal/analytics	0.502s
-ok  	github.com/focusguard/focusguard/backend/internal/auth	(cached)
-ok  	github.com/focusguard/focusguard/backend/internal/commands	(cached)
-ok  	github.com/focusguard/focusguard/backend/internal/devices	(cached)
-ok  	github.com/focusguard/focusguard/backend/internal/enrollment	(cached)
-ok  	github.com/focusguard/focusguard/backend/internal/focus	1.836s
-ok  	github.com/focusguard/focusguard/backend/internal/health	1.175s
-ok  	github.com/focusguard/focusguard/backend/internal/policies	(cached)
-ok  	github.com/focusguard/focusguard/backend/internal/usage	(cached)
+# Run Android Kotlin JVM unit tests
+make test-android-app
 
-==> Running WebExtensions DNR & PSL Tests...
---- Running FocusGuard Extension Core Tests ---
-1. Testing DomainMatcher & PSL Multi-Level Suffixes...
-✓ DomainMatcher & PSL tests passed successfully.
-2. Testing SessionTracker...
-✓ SessionTracker tests passed successfully.
-3. Testing DNRPolicyCompiler...
-✓ DNRPolicyCompiler tests passed successfully.
-4. Testing ExtensionPolicyEngine...
-✓ ExtensionPolicyEngine tests passed successfully.
-================================================
-ALL BROWSER EXTENSION CORE TESTS PASSED (100%)
-================================================
-
-==> Running macOS Screen Time Proof (Proof A)...
-1. Anti-Tamper Clock Check: Valid=true (Drift=0.0000s) -> PASS
-2. Domain Matching: Exact=true, Subdomain=true, Unrelated=true -> PASS
-3. ManagedSettings Shield Verification: Active Shields=["youtube.com"] -> PASS
-
-==> Running Android VpnService DNS Sinkhole Proof (Proof B)...
-1. Session Midnight Splitter: Raw 20m across midnight -> 2 partitions -> PASS
-2. DNS Sinkhole Filter (m.youtube.com): Blocked=true, PacketLen=31 (NXDOMAIN) -> PASS
-3. DNS Allowlist Filter (canvas.university.edu): Traffic Forwarded -> PASS
-========================================================
-🏆 ALL FOCUSGUARD TEST SUITES PASSED CLEANLY (100%)
-========================================================
+# Build Android debug APK
+cd apps/android-app && ./gradlew assembleDebug --no-daemon
 ```
 
 ---
 
-## 🎓 Academic Narrative
+## 📚 Documentation & Citation
 
-> *"FocusGuard is not merely an app blocker. We developed a cross-platform, distributed attention-enforcement system in which high-level policies are synchronized across enrolled devices and compiled into platform-specific local enforcement rules. The system combines browser-native declarative filtering, OS-level Screen Time controls, local network-level filtering, local-first operation, real-time synchronization, and privacy-preserving usage analytics."*
+- **Formal Project Report**: [`docs/report/CSE3200_FocusGuard_Final_Report.pdf`](docs/report/CSE3200_FocusGuard_Final_Report.pdf)
+- **System & Architecture Docs**: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/PAIRING_PROTOCOL.md`](docs/PAIRING_PROTOCOL.md), [`docs/PRODUCTION_RUNBOOK.md`](docs/PRODUCTION_RUNBOOK.md), [`docs/SYSTEM_CONTRACT.md`](docs/SYSTEM_CONTRACT.md)
+- **Citation Metadata**: [`CITATION.cff`](CITATION.cff)
+- **Security Policy**: [`SECURITY.md`](SECURITY.md)
 
-See [docs/project/demo-script.md](file:///Users/md.rofazhasanrafiu/coding/FocusGuard/docs/project/demo-script.md) for the live examination presentation script.
-
----
-
-## 📄 License
-
-FocusGuard is open-source software licensed under the [MIT License](file:///Users/md.rofazhasanrafiu/coding/FocusGuard/LICENSE).
+Licensed under the **[Apache License 2.0](LICENSE)**.
