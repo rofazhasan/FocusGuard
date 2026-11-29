@@ -40,6 +40,17 @@ public final class PolicyService: @unchecked Sendable {
         try reloadCache()
     }
 
+    public func replacePolicies(_ policies: [Policy]) throws {
+        for policy in policies {
+            let validation = PolicyEngine.validatePolicy(policy: policy)
+            if case .failure(let err) = validation {
+                throw err
+            }
+        }
+        try policyRepo.replacePolicies(policies)
+        try reloadCache()
+    }
+
     public func getPolicy(id: UUID) throws -> Policy? {
         return try policyRepo.getPolicy(id: id)
     }

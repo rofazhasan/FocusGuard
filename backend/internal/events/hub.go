@@ -87,6 +87,7 @@ type Hub struct {
 	userMap                map[uuid.UUID]map[*Client]bool
 	deviceMap              map[uuid.UUID]map[*Client]bool
 	lastExtensionHeartbeat map[uuid.UUID]time.Time
+	lastExtBroadcastAt     map[uuid.UUID]time.Time
 	register               chan *Client
 	unregister             chan *Client
 	broadcast              chan struct {
@@ -103,6 +104,7 @@ func NewHub() *Hub {
 		userMap:                make(map[uuid.UUID]map[*Client]bool),
 		deviceMap:              make(map[uuid.UUID]map[*Client]bool),
 		lastExtensionHeartbeat: make(map[uuid.UUID]time.Time),
+		lastExtBroadcastAt:     make(map[uuid.UUID]time.Time),
 		register:               make(chan *Client, 64),
 		unregister:             make(chan *Client, 64),
 		broadcast: make(chan struct {
@@ -118,13 +120,23 @@ func (h *Hub) SetDB(db *sql.DB) {
 	h.db = db
 }
 
-func (h *Hub) UpdateExtensionHeartbeat(userID uuid.UUID) {
+func (h *Hub) UpdateExtensionHeartbeat(userID uuid.UUID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.lastExtensionHeartbeat == nil {
 		h.lastExtensionHeartbeat = make(map[uuid.UUID]time.Time)
 	}
-	h.lastExtensionHeartbeat[userID] = time.Now()
+	if h.lastExtBroadcastAt == nil {
+		h.lastExtBroadcastAt = make(map[uuid.UUID]time.Time)
+	}
+	now := time.Now()
+	h.lastExtensionHeartbeat[userID] = now
+	lastBcast, exists := h.lastExtBroadcastAt[userID]
+	if !exists || now.Sub(lastBcast) >= 5*time.Second {
+		h.lastExtBroadcastAt[userID] = now
+		return true
+	}
+	return false
 }
 
 func (h *Hub) IsExtensionActive(userID uuid.UUID, maxAge time.Duration) bool {
@@ -330,7 +342,16 @@ func (c *Client) readPump(h *Hub) {
 			devNameStr, _ := raw["deviceName"].(string)
 			activeTarget, _ := raw["activeTarget"].(string)
 			if msgType == "HEARTBEAT" || platform == "WEB_EXTENSION" || platform == "BROWSER_EXTENSION" {
-				h.UpdateExtensionHeartbeat(c.UserID)
+				if h.UpdateExtensionHeartbeat(c.UserID) {
+					h.BroadcastToUser(c.UserID, EventMessage{
+						Event: "EXTENSION_HEARTBEAT",
+						Payload: map[string]interface{}{
+							"deviceId":  devIDStr,
+							"platform":  platform,
+							"timestamp": time.Now().UTC().Unix(),
+						},
+					})
+				}
 			}
 			h.mu.Lock()
 			db := h.db

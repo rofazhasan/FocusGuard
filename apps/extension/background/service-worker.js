@@ -33,11 +33,7 @@ if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.fg_server_origin) {
       applyServerOrigin(changes.fg_server_origin.newValue);
-      if (wsConnection) {
-        try { wsConnection.close(); } catch (_) {}
-        wsConnection = null;
-      }
-      connectWebSocket();
+      connectWebSocket(true);
       syncPoliciesFromCloud();
     }
   });
@@ -405,6 +401,7 @@ function scheduleReconnect() {
 
   setNetworkState('RECONNECTING');
   reconnectTimeoutId = setTimeout(() => {
+    reconnectTimeoutId = null;
     connectWebSocket();
   }, delayMs);
 
@@ -416,30 +413,56 @@ function scheduleReconnect() {
 /**
  * Real-time WebSocket connection for instant remote focus and limits.
  */
-async function connectWebSocket() {
+async function connectWebSocket(forceReconnect = false) {
+  if (!forceReconnect && wsConnection &&
+      (wsConnection.readyState === WebSocket.OPEN || wsConnection.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  if (reconnectTimeoutId) {
+    clearTimeout(reconnectTimeoutId);
+    reconnectTimeoutId = null;
+  }
+
   if (wsConnection) {
-    try { wsConnection.close(); } catch (e) { }
+    const stale = wsConnection;
+    wsConnection = null;
+    stale.onopen = null;
+    stale.onmessage = null;
+    stale.onerror = null;
+    stale.onclose = null;
+    try { stale.close(); } catch (e) { }
   }
 
   try {
     const token = await getOrFetchAuthToken();
     const wsUrl = token ? `${WS_URL}?token=${token}` : WS_URL;
-    wsConnection = new WebSocket(wsUrl);
+    const socket = new WebSocket(wsUrl);
+    wsConnection = socket;
 
-    wsConnection.onopen = async () => {
+    socket.onopen = async () => {
+      if (socket !== wsConnection) return;
       console.log('[FocusGuard Extension] Real-time WebSocket connected');
       reconnectAttempts = 0;
       await setNetworkState('ONLINE');
       const devId = await getOrCreateDeviceId();
       const incognitoAllowed = await checkIncognitoAccess();
-      wsConnection.send(JSON.stringify({
+      let devName = 'Google Chrome Extension';
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        const stored = await chrome.storage.local.get(['focusguard_device_name']);
+        if (stored && stored.focusguard_device_name) devName = stored.focusguard_device_name;
+      }
+      if (socket !== wsConnection || socket.readyState !== WebSocket.OPEN) return;
+      socket.send(JSON.stringify({
         type: 'REGISTER_DEVICE',
         deviceId: devId,
+        deviceName: devName,
         platform: 'WEB_EXTENSION'
       }));
-      wsConnection.send(JSON.stringify({
+      socket.send(JSON.stringify({
         type: 'HEARTBEAT',
         deviceId: devId,
+        deviceName: devName,
         platform: 'WEB_EXTENSION',
         incognitoAllowed: incognitoAllowed,
         timestamp: Date.now()
@@ -449,17 +472,21 @@ async function connectWebSocket() {
       checkActiveFocusFromServer();
     };
 
-    wsConnection.onclose = () => {
+    socket.onclose = () => {
+      if (socket !== wsConnection) return;
+      wsConnection = null;
       console.log('[FocusGuard Extension] WS closed, scheduling reconnect...');
       if (heartbeatInterval) clearInterval(heartbeatInterval);
       scheduleReconnect();
     };
 
-    wsConnection.onerror = (err) => {
+    socket.onerror = (err) => {
+      if (socket !== wsConnection) return;
       console.warn('[FocusGuard Extension] WS error:', err);
     };
 
-    wsConnection.onmessage = async (msg) => {
+    socket.onmessage = async (msg) => {
+      if (socket !== wsConnection) return;
       try {
         const raw = JSON.parse(msg.data);
         console.log('[FocusGuard Extension] WS event received:', raw);

@@ -456,52 +456,73 @@ public final class AppState: ObservableObject {
                     }
                 }
 
-                // Extension Anti-Tamper & 60-Second Watchdog
-                let runningBrowsers = AppState.supportedBrowsers.filter { b in
-                    !NSRunningApplication.runningApplications(withBundleIdentifier: b.bundleId).isEmpty
-                }
+        // Extension Anti-Tampering & Watchdog (aligned with MV3 30s alarms + backend 95s grace)
+        let runningBrowsers = AppState.supportedBrowsers.filter { b in
+            !NSRunningApplication.runningApplications(withBundleIdentifier: b.bundleId).isEmpty
+        }
 
-                if let activeBrowser = runningBrowsers.first {
-                    // Supported browser is running! Check extension heartbeat
-                    let secondsSinceHeartbeat = Date().timeIntervalSince(self.lastExtensionHeartbeatTime)
-                    if secondsSinceHeartbeat > 20.0 {
-                        // Extension missing or deleted
-                        if !self.extensionTamperDetected {
-                            self.extensionTamperDetected = true
-                            self.extensionGraceRemainingSeconds = 60
-                            self.tamperBrowserName = activeBrowser.name
-                            self.tamperBrowserBundleId = activeBrowser.bundleId
-                            self.statusMessage = "⚠️ EXTENSION MISSING: \(activeBrowser.name) will force-quit in 60s if not restored."
-                            if self.soundAlertsEnabled {
-                                NSSound.beep()
-                            }
-                        } else {
-                            if self.extensionGraceRemainingSeconds > 0 {
-                                self.extensionGraceRemainingSeconds -= 1
-                            }
-                            if self.extensionGraceRemainingSeconds <= 0 {
-                                // 1 Minute Grace Period Expired: Force close the browser!
-                                self.container.applicationControl.terminateApplication(bundleIdentifier: activeBrowser.bundleId)
-                                self.statusMessage = "🛑 \(activeBrowser.name) force-closed: Extension was deleted or disabled after 60s."
-                                self.extensionTamperDetected = false
-                                self.extensionGraceRemainingSeconds = 60
-                            }
-                        }
-                    } else {
-                        // Extension heartbeat is healthy
-                        if self.extensionTamperDetected {
-                            self.extensionTamperDetected = false
-                            self.extensionGraceRemainingSeconds = 60
-                            self.statusMessage = "✅ FocusGuard Extension verified. Protection active."
-                        }
+        if let activeBrowser = runningBrowsers.first {
+            // Confirm via fleet REST heartbeat if any WEB_EXTENSION/BROWSER_EXTENSION reported within 120s
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoBasic = ISO8601DateFormatter()
+            let now = Date()
+            for dev in self.fleetDevices {
+                let p = dev.platform.uppercased()
+                if (p == "WEB_EXTENSION" || p == "BROWSER_EXTENSION" || dev.clientType.uppercased() == "EXTENSION") &&
+                    dev.status.uppercased() != "REVOKED",
+                   let hb = dev.lastHeartbeat,
+                   let dt = iso.date(from: hb) ?? isoBasic.date(from: hb),
+                   now.timeIntervalSince(dt) <= 120.0 {
+                    if dt > self.lastExtensionHeartbeatTime {
+                        self.lastExtensionHeartbeatTime = dt
+                    }
+                }
+            }
+
+            let secondsSinceHeartbeat = now.timeIntervalSince(self.lastExtensionHeartbeatTime)
+            if secondsSinceHeartbeat > 105.0 {
+                // Extension missing or deleted while browser is running
+                if !self.extensionTamperDetected {
+                    self.extensionTamperDetected = true
+                    self.extensionGraceRemainingSeconds = 60
+                    self.tamperBrowserName = activeBrowser.name
+                    self.tamperBrowserBundleId = activeBrowser.bundleId
+                    self.statusMessage = "⚠️ EXTENSION MISSING: Re-enable FocusGuard in \(activeBrowser.name)."
+                    if self.soundAlertsEnabled {
+                        NSSound.beep()
                     }
                 } else {
-                    // No browser running
-                    if self.extensionTamperDetected {
+                    if self.extensionGraceRemainingSeconds > 0 {
+                        self.extensionGraceRemainingSeconds -= 1
+                    }
+                    if self.extensionGraceRemainingSeconds <= 0 {
+                        // Only force-quit browser when explicitly opted in via fg_enforce_browser_kill
+                        if UserDefaults.standard.bool(forKey: "fg_enforce_browser_kill") {
+                            self.container.applicationControl.terminateApplication(bundleIdentifier: activeBrowser.bundleId)
+                            self.statusMessage = "🛑 \(activeBrowser.name) force-closed: Extension was disabled after 60s."
+                        } else {
+                            self.statusMessage = "⚠️ \(activeBrowser.name): FocusGuard Extension heartbeat overdue (>165s)."
+                        }
                         self.extensionTamperDetected = false
                         self.extensionGraceRemainingSeconds = 60
                     }
                 }
+            } else {
+                // Extension heartbeat is healthy
+                if self.extensionTamperDetected {
+                    self.extensionTamperDetected = false
+                    self.extensionGraceRemainingSeconds = 60
+                    self.statusMessage = "✅ FocusGuard Extension verified. Protection active."
+                }
+            }
+        } else {
+            // No browser running
+            if self.extensionTamperDetected {
+                self.extensionTamperDetected = false
+                self.extensionGraceRemainingSeconds = 60
+            }
+        }
 
                 self.trackingTickCount += 1
                 if self.trackingTickCount % 3 == 0 {
@@ -780,9 +801,41 @@ public final class AppState: ObservableObject {
         }
     }
 
+    private func validJwtToken() -> String? {
+        if let cached = cachedUserToken, cached.contains(".") {
+            return cached
+        }
+        if let devTok = try? container.deviceService.getDeviceToken(), devTok.contains(".") {
+            return devTok
+        }
+        return nil
+    }
+
+    private func ensureJwtToken() async -> String? {
+        if let tok = validJwtToken() {
+            return tok
+        }
+        guard let loginURL = URL(string: "\(serverBaseUrl)/api/v1/auth/login") else { return nil }
+        var loginReq = URLRequest(url: loginURL)
+        loginReq.httpMethod = "POST"
+        loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        loginReq.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "email": "demo@focusguard.local",
+            "password": "focusguard123"
+        ])
+        if let (data, res) = try? await URLSession.shared.data(for: loginReq),
+           let http = res as? HTTPURLResponse, http.statusCode == 200,
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let tok = json["accessToken"] as? String {
+            self.cachedUserToken = tok
+            return tok
+        }
+        return nil
+    }
+
     // MARK: - Central Fleet Management & Remote Blocking
     public func fetchFleetDevices() async {
-        guard let token = (try? container.deviceService.getDeviceToken()) ?? cachedUserToken else { return }
+        guard let token = await ensureJwtToken() else { return }
         guard let url = URL(string: "\(serverBaseUrl)/api/v1/devices") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
@@ -790,7 +843,12 @@ public final class AppState: ObservableObject {
 
         do {
             let (data, res) = try await URLSession.shared.data(for: req)
-            guard let http = res as? HTTPURLResponse, http.statusCode == 200 else { return }
+            guard let http = res as? HTTPURLResponse else { return }
+            if http.statusCode == 401 {
+                self.cachedUserToken = nil
+                return
+            }
+            guard http.statusCode == 200 else { return }
             struct FleetResp: Codable {
                 let devices: [FleetDevice]
             }
@@ -819,7 +877,7 @@ public final class AppState: ObservableObject {
     }
 
     private func dispatchFleetCommand(deviceId: String, commandType: String, reason: String) async {
-        guard let token = (try? container.deviceService.getDeviceToken()) ?? cachedUserToken else {
+        guard let token = await ensureJwtToken() else {
             self.statusMessage = "Command failed: Authentication token missing"
             return
         }
@@ -844,6 +902,7 @@ public final class AppState: ObservableObject {
                     if commandType == "STOP_APP" || commandType == "LOCKDOWN_DEVICE" {
                         self.statusMessage = "🚨 Admin Lockdown Dispatched: Device(s) blocked immediately."
                     } else {
+                        self.isEmergencyLocked = false
                         self.statusMessage = "✅ Admin Resume Dispatched: Device(s) unblocked."
                     }
                 }

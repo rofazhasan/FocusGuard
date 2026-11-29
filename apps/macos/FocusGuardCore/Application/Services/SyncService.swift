@@ -164,9 +164,7 @@ public final class SyncService: @unchecked Sendable {
                     loadedPolicies.append(policy)
                 }
 
-                if !loadedPolicies.isEmpty {
-                    try policyService.savePolicies(loadedPolicies)
-                }
+                try policyService.replacePolicies(loadedPolicies)
                 return (loadedPolicies.count, false, nil)
             }
             return (0, false, nil)

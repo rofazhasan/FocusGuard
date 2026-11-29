@@ -4,6 +4,7 @@ import SQLite3
 public protocol PolicyRepositoryProtocol: Sendable {
     func savePolicy(_ policy: Policy) throws
     func savePolicies(_ policies: [Policy]) throws
+    func replacePolicies(_ policies: [Policy]) throws
     func getPolicy(id: UUID) throws -> Policy?
     func getAllPolicies() throws -> [Policy]
     func getActivePolicies() throws -> [Policy]
@@ -171,6 +172,13 @@ public final class PolicyRepository: PolicyRepositoryProtocol, @unchecked Sendab
 
     public func clearAllPolicies() throws {
         try dbManager.execute(sql: "DELETE FROM cached_policies;")
+    }
+
+    public func replacePolicies(_ policies: [Policy]) throws {
+        try clearAllPolicies()
+        if !policies.isEmpty {
+            try savePolicies(policies)
+        }
     }
 
     public func findPolicy(for bundleIdentifier: String) throws -> Policy? {

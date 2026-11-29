@@ -11,24 +11,29 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/focusguard/focusguard/backend/internal/events"
 	"github.com/focusguard/focusguard/backend/internal/middleware"
+	"github.com/focusguard/focusguard/backend/internal/policies"
 	"github.com/focusguard/focusguard/backend/pkg/logger"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
 type Handler struct {
-	db    *sql.DB
-	wsHub *events.Hub
+	db          *sql.DB
+	wsHub       *events.Hub
+	mu          sync.Mutex
+	stoppedApps map[string]string // cleanLowerName -> displayName for apps stopped/hidden via UI
 }
 
 func NewHandler(db *sql.DB, wsHub *events.Hub) *Handler {
 	return &Handler{
-		db:    db,
-		wsHub: wsHub,
+		db:          db,
+		wsHub:       wsHub,
+		stoppedApps: make(map[string]string),
 	}
 }
 
@@ -237,6 +242,7 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		if addedClean[clean] {
 			continue
 		}
+		addedClean[clean] = true
 		origName := displayByClean[clean]
 		if origName == "" {
 			origName = clean
@@ -253,6 +259,28 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 			PolicyID:      pol.id,
 			PolicyName:    pol.name,
 			LimitSeconds:  pol.limitSeconds,
+		})
+	}
+
+	// Include recently Quit/Stopped apps from UI without an active policy so they remain Launchable from localhost
+	h.mu.Lock()
+	stoppedCopy := make(map[string]string, len(h.stoppedApps))
+	for k, v := range h.stoppedApps {
+		if !addedClean[k] {
+			stoppedCopy[k] = v
+		}
+	}
+	h.mu.Unlock()
+	for clean, origName := range stoppedCopy {
+		secs := usageByApp[clean]
+		items = append(items, RunningAppItem{
+			Name:          origName,
+			Category:      categorizeApp(origName) + " (Stopped)",
+			FormattedTime: formatDuration(secs),
+			TotalSeconds:  secs,
+			IsBlocked:     false,
+			IsFrontmost:   false,
+			IsProtected:   isProtectedApp(origName),
 		})
 	}
 
@@ -329,17 +357,43 @@ func (h *Handler) ControlApp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "appName is required"})
 			return
 		}
-		if action == "UNBLOCK_APP" && h.db != nil {
-			cleanTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(appName)), ".app")
-			_, _ = h.db.ExecContext(r.Context(), `
-				DELETE FROM policies WHERE user_id = $1 AND id IN (
-					SELECT policy_id FROM policy_targets WHERE UPPER(target_type) = 'APP' AND LOWER(REPLACE(target_value, '.app', '')) = $2
-				)
+		cleanTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(appName)), ".app")
+		h.mu.Lock()
+		delete(h.stoppedApps, cleanTarget)
+		h.mu.Unlock()
+
+		var deletedIDs []string
+		if h.db != nil {
+			rows, qErr := h.db.QueryContext(r.Context(), `
+				SELECT p.id FROM policies p
+				JOIN policy_targets pt ON pt.policy_id = p.id
+				WHERE p.user_id = $1 AND UPPER(pt.target_type) = 'APP' AND LOWER(REPLACE(pt.target_value, '.app', '')) = $2
 			`, claims.UserID.String(), cleanTarget)
+			if qErr == nil {
+				for rows.Next() {
+					var pid string
+					if err := rows.Scan(&pid); err == nil && pid != "" {
+						deletedIDs = append(deletedIDs, pid)
+					}
+				}
+				rows.Close()
+			}
+			for _, pid := range deletedIDs {
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_assignments WHERE policy_id = $1`, pid)
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_targets WHERE policy_id = $1`, pid)
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policies WHERE id = $1 AND user_id = $2`, pid, claims.UserID.String())
+			}
+		}
+		if len(deletedIDs) > 0 && h.wsHub != nil {
+			for _, pid := range deletedIDs {
+				h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+					Event:   "POLICY_DELETED",
+					Payload: map[string]string{"policyId": pid, "targetValue": appName},
+				})
+			}
 		}
 		if runtime.GOOS == "darwin" {
-			script := fmt.Sprintf(`tell application "System Events" to if exists process "%s" then set visible of process "%s" to true`, sanitizeAppleScriptStr(appName), sanitizeAppleScriptStr(appName))
-			_ = exec.CommandContext(ctx, "osascript", "-e", script).Run()
+			policies.RestoreMacOSProcesses([]string{appName})
 		}
 		details = fmt.Sprintf("Restored visibility & unblocked '%s'", appName)
 
@@ -348,6 +402,10 @@ func (h *Handler) ControlApp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "appName is required"})
 			return
 		}
+		cleanTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(appName)), ".app")
+		h.mu.Lock()
+		h.stoppedApps[cleanTarget] = strings.TrimSuffix(appName, ".app")
+		h.mu.Unlock()
 		if runtime.GOOS == "darwin" {
 			script := fmt.Sprintf(`tell application "%s" to quit`, sanitizeAppleScriptStr(appName))
 			_ = exec.CommandContext(ctx, "osascript", "-e", script).Run()
@@ -359,6 +417,10 @@ func (h *Handler) ControlApp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "appName is required"})
 			return
 		}
+		cleanTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(appName)), ".app")
+		h.mu.Lock()
+		delete(h.stoppedApps, cleanTarget)
+		h.mu.Unlock()
 		if runtime.GOOS == "darwin" {
 			if err := exec.CommandContext(ctx, "open", "-a", appName).Run(); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Could not launch '%s'", appName)})

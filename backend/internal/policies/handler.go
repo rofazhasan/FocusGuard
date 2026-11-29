@@ -283,12 +283,7 @@ func (h *Handler) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if runtime.GOOS == "darwin" {
-			for _, appName := range appTargets {
-				cleanName := strings.TrimSuffix(strings.TrimSpace(appName), ".app")
-				safe := strings.ReplaceAll(strings.ReplaceAll(cleanName, `\`, `\\`), `"`, `\"`)
-				script := fmt.Sprintf(`tell application "System Events" to if exists process "%s" then set visible of process "%s" to true`, safe, safe)
-				_ = exec.Command("osascript", "-e", script).Run()
-			}
+			RestoreMacOSProcesses(appTargets)
 		}
 
 		// Log audit event
@@ -311,6 +306,28 @@ func (h *Handler) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "DELETED", "id": policyID})
 }
 
+// RestoreMacOSProcesses unhides any matching macOS application windows case-insensitively by process name or bundle ID.
+func RestoreMacOSProcesses(appTargets []string) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	for _, appName := range appTargets {
+		cleanName := strings.TrimSuffix(strings.TrimSpace(appName), ".app")
+		if cleanName == "" {
+			continue
+		}
+		safe := strings.ReplaceAll(strings.ReplaceAll(cleanName, `\`, `\\`), `"`, `\"`)
+		script := fmt.Sprintf(`tell application "System Events"
+			repeat with p in (every application process whose background only is false)
+				try
+					if (name of p as string) is "%s" or (bundle identifier of p as string) is "%s" then set visible of p to true
+				end try
+			end repeat
+		end tell`, safe, safe)
+		_ = exec.Command("osascript", "-e", script).Run()
+	}
+}
+
 func (h *Handler) TogglePolicy(w http.ResponseWriter, r *http.Request) {
 	claims, ok := middleware.GetUserClaims(r.Context())
 	if !ok {
@@ -331,6 +348,22 @@ func (h *Handler) TogglePolicy(w http.ResponseWriter, r *http.Request) {
 			logger.Error("Failed to toggle policy", "error", err)
 			http.Error(w, `{"error":"Database error"}`, http.StatusInternalServerError)
 			return
+		}
+
+		// If policy was just disabled, restore any hidden macOS app windows
+		var isEnabledNow int
+		if err := h.db.QueryRowContext(r.Context(), `SELECT is_enabled FROM policies WHERE id = $1`, policyID).Scan(&isEnabledNow); err == nil && isEnabledNow == 0 {
+			var appTargets []string
+			if trows, terr := h.db.QueryContext(r.Context(), `SELECT target_value FROM policy_targets WHERE policy_id = $1 AND UPPER(target_type) = 'APP'`, policyID); terr == nil {
+				for trows.Next() {
+					var tv string
+					if err := trows.Scan(&tv); err == nil && tv != "" {
+						appTargets = append(appTargets, tv)
+					}
+				}
+				trows.Close()
+			}
+			RestoreMacOSProcesses(appTargets)
 		}
 
 		if h.wsHub != nil {

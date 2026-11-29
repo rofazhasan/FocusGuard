@@ -223,7 +223,7 @@ public final class RealtimeService: RealtimeServiceProtocol, @unchecked Sendable
             let warning = payload["warning"] as? String ?? "FocusGuard extension missing!"
             onExtensionGraceTick?(browser, remaining, warning)
 
-        case "EXTENSION_RESTORED", "HEARTBEAT":
+        case "EXTENSION_RESTORED", "EXTENSION_HEARTBEAT", "HEARTBEAT", "DEVICE_HEARTBEAT":
             onExtensionRestored?()
 
         case "BROWSER_TERMINATED":

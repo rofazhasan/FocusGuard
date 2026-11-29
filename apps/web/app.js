@@ -1081,8 +1081,8 @@ function renderRunningAppsGrid() {
            <button class="btn btn-xs btn-outline" onclick="window.controlAppAction('${safeName}', 'UNHIDE_APP')">Unhide</button>
            <button class="btn btn-xs btn-danger" onclick="window.controlAppAction('${safeName}', 'QUIT_APP')">Quit App</button>`
       }
-            ${app.policyId
-        ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockAppPolicy('${app.policyId}', '${safeName}')">🔓 Unblock</button>`
+            ${(app.policyId || (app.category && app.category.includes("(Stopped)")))
+        ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockAppPolicy('${app.policyId || ""}', '${safeName}')">🔓 Unblock</button>`
         : `<button class="btn btn-xs btn-outline" onclick="window.createAppShieldPolicy('${safeName}', 0)">Shield 24/7</button>`
       }
           `}
@@ -1154,7 +1154,7 @@ window.unblockAppPolicy = async function (policyId, appName) {
     body: JSON.stringify({ appName, action: "UNBLOCK_APP" })
   });
   if (policyId) {
-    await apiFetch(`/policies/${policyId}`, { method: "DELETE" });
+    await apiFetch(`/policies/${policyId}`, { method: "DELETE" }).catch(() => {});
   }
   await Promise.all([fetchPolicies(), fetchWebsitesAnalytics(true), fetchRunningApps(true)]);
   showToast(`🔓 Unblocked & restored '${appName}'`, "success");
