@@ -40,6 +40,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     private var overlayTargetKey: String? = null
     private var overlayShownAt = 0L
     private var lastPackage: String? = null
+    private var currentWindowClass: String? = null
     private var currentBrowserDomain: String? = null
     private var lastUrlScanAt = 0L
     private var lastTrackedPkg: String? = null
@@ -177,6 +178,9 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         lastTrackedPkg = pkg
         lastTrackedAt = now
         lastPackage = pkg
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            currentWindowClass = event.className?.toString() ?: ""
+        }
         currentBrowserDomain = if (pkg in FocusLogic.BROWSER_PACKAGES) scanBrowserDomain() else null
         FocusPrefs.setLastForegroundApp(this, pkg, currentBrowserDomain ?: appLabel(pkg))
         evaluate(pkg, now)
@@ -263,7 +267,22 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun isDeviceAdminTamperWindow(pkg: String, now: Long): Boolean {
+        if (pkg != "com.android.settings") return false
+        val cls = currentWindowClass ?: return false
+        if (!cls.contains("DeviceAdminAdd", ignoreCase = true)) return false
+        if (!FocusDeviceAdminReceiver.isActive(this)) return false
+        if (FocusPrefs.isSpecialBypassActive(this, now)) return false
+        val enforceGuard = FocusPrefs.isRemoteLocked(this) ||
+            (FocusPrefs.protectSettings(this) && FocusPrefs.isFocusActive(this, now))
+        if (!enforceGuard) return false
+        val root = rootInActiveWindow ?: return true
+        val hits = runCatching { root.findAccessibilityNodeInfosByText("FocusGuard") }.getOrNull()
+        return !hits.isNullOrEmpty()
+    }
+
     private fun shouldEnforceOverlay(pkg: String, domain: String?, now: Long): Boolean {
+        if (isDeviceAdminTamperWindow(pkg, now)) return true
         if (isRemoteBlocked(pkg, domain, now)) return true
         if (FocusPrefs.isFocusActive(this, now) && isBlocked(pkg)) return true
         return false

@@ -49,6 +49,8 @@ class FocusUiState(private val context: Context) {
         private set
     var specialBypassUntil by mutableLongStateOf(0L)
         private set
+    var deviceAdminActive by mutableStateOf(false)
+        private set
     var schedules by mutableStateOf<List<Schedule>>(emptyList())
         private set
     var backendUrl by mutableStateOf(FocusPrefs.DEFAULT_BACKEND_URL)
@@ -109,6 +111,7 @@ class FocusUiState(private val context: Context) {
         systemLockDeviceAuthorized = FocusPrefs.isSystemLockDeviceAuthorized(context)
         systemLockServerRequested = FocusPrefs.isSystemLockServerRequested(context)
         specialBypassUntil = FocusPrefs.specialBypassUntil(context)
+        deviceAdminActive = FocusDeviceAdminReceiver.isActive(context)
         schedules = FocusPrefs.schedules(context)
         backendUrl = FocusPrefs.backendUrl(context)
         lanBackendUrl = FocusPrefs.lanBackendUrl(context)
@@ -257,6 +260,16 @@ class FocusUiState(private val context: Context) {
     fun updateSystemLockDeviceAuthorization(allowed: Boolean) {
         FocusPrefs.setSystemLockDeviceAuthorized(context, allowed)
         refresh()
+    }
+
+    fun deactivateDeviceAdmin(): Boolean {
+        val now = System.currentTimeMillis()
+        if (remoteLocked || (protectSettings && focusActive(now) && !FocusPrefs.isSpecialBypassActive(context, now))) {
+            return false
+        }
+        val removed = FocusDeviceAdminReceiver.removeActiveAdmin(context)
+        refresh()
+        return removed
     }
 
     fun activateSpecialBypass(reason: String) {

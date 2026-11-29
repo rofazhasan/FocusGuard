@@ -879,6 +879,7 @@ object FocusBackendClient {
             .put("foregroundPackage", fgPkg)
             .put("foregroundLabel", fgLabel)
             .put("accessibilityOn", FocusPrefs.isServiceEnabled(context))
+            .put("deviceAdminActive", FocusDeviceAdminReceiver.isActive(context))
             .put("remoteLocked", FocusPrefs.isRemoteLocked(context))
             .put("systemLockAuthorized", FocusPrefs.isSystemLockDeviceAuthorized(context))
             .put("screenOnSeconds", FocusPrefs.todayScreenOnSeconds(context))

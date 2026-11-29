@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">FocusGuard</string>
     <string name="accessibility_service_description">FocusGuard checks which app is open so it can cover the apps you chose to block while Focus Mode is on. It does not read your screen, messages or anything you type.</string>
+    <string name="device_admin_description">Prevents FocusGuard from being uninstalled while focus sessions or remote controller policies are active.</string>
 </resources>

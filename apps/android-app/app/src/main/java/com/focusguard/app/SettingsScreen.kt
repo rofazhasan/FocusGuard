@@ -257,11 +257,84 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                 HorizontalDivider()
                 SwitchRow(
                     title = "Protect FocusGuard locally",
-                    subtitle = "Only active during local sessions if Dual-Auth System Lock is enabled.",
+                    subtitle = "Blocks deactivating FocusGuard Device Admin during active sessions & guards Settings if Dual-Auth System Lock is enabled.",
                     checked = state.protectSettings,
                     enabled = !(state.protectSettings && locked),
                     onChange = { state.setProtect(it) }
                 )
+            }
+        }
+
+        item {
+            val adminLocked = state.remoteLocked || (state.protectSettings && locked)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = if (state.deviceAdminActive) {
+                    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                } else {
+                    CardDefaults.cardColors()
+                }
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Prevent Uninstall (Device Admin)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (state.deviceAdminActive) {
+                            "🛡️ Active — Android disables uninstallation until Device Admin is deactivated."
+                        } else {
+                            "⚠️ Inactive — Enable Android Device Administrator so FocusGuard cannot be deleted."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.deviceAdminActive) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    if (!state.deviceAdminActive) {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        FocusDeviceAdminReceiver.requestActivationIntent(context)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "Open Settings > Security > Device admin apps and enable FocusGuard.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Enable Device Admin (Prevent Delete)")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                val ok = state.deactivateDeviceAdmin()
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Device Admin deactivated." else "Locked while session or controller lockdown is active.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                scope.launch { state.syncNow() }
+                            },
+                            enabled = !adminLocked,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (adminLocked) "Locked During Focus / Remote Lock" else "Deactivate Device Admin")
+                        }
+                    }
+                }
             }
         }
 
