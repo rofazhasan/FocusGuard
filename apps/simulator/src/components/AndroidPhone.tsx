@@ -21,6 +21,13 @@ import {
   MessageCircle,
   Search,
   FastForward,
+  Clock,
+  AppWindow,
+  CalendarDays,
+  BarChart3,
+  Settings as SettingsIcon,
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   decidePolicy,
@@ -49,6 +56,15 @@ interface AndroidPhoneProps {
   onTestDoh: () => void;
   onReboot: () => void;
   onAskExtension: (target: string) => void;
+  onStartFocus: (mins: number) => void;
+  onStopFocus: () => void;
+  onToggleAlwaysOn: () => void;
+  onToggleStrict: () => void;
+  onToggleProtect: () => void;
+  onToggleBlockedApp: (pkg: string) => void;
+  onToggleSchedule: (id: string) => void;
+  onSyncNow: () => void;
+  onRequestPair: (code?: string) => void;
 }
 
 const YT_VIDEOS = [
@@ -73,6 +89,15 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
   onTestDoh,
   onReboot,
   onAskExtension,
+  onStartFocus,
+  onStopFocus,
+  onToggleAlwaysOn,
+  onToggleStrict,
+  onToggleProtect,
+  onToggleBlockedApp,
+  onToggleSchedule,
+  onSyncNow,
+  onRequestPair,
 }) => {
   const a = S.android;
   const [urlDraft, setUrlDraft] = useState(a.browserUrl);
@@ -80,6 +105,8 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
   const [ytPlaying, setYtPlaying] = useState(true);
   const [ytProgress, setYtProgress] = useState(28);
   const [ytLiked, setYtLiked] = useState(false);
+  const [focusMins, setFocusMins] = useState(25);
+  const [pairDraft, setPairDraft] = useState(S.pairCode || 'FG-RUET27');
 
   useEffect(() => {
     setUrlDraft(a.browserUrl);
@@ -412,114 +439,418 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
             )}
 
             {a.screen === 'focusguard' && (
-              <div className="flex flex-1 flex-col gap-2.5 p-3">
-                <div className="flex gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1">
-                  {(
-                    [
-                      ['home', 'Compose'],
-                      ['vpn', 'VPN DNS'],
-                      ['device', 'Pair/Boot'],
-                    ] as [AndroidFgTab, string][]
-                  ).map(([k, lbl]) => (
+              <div className="flex flex-1 flex-col bg-[#0b1020]">
+                <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+                  {/* Top App Header + Quick VPN DNS Toggle Pill */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-extrabold tracking-tight text-white">FocusGuard</div>
+                      <div className="text-[9.5px] text-slate-400">
+                        {a.fgTab === 'apps'
+                          ? `${a.blockedApps.length} blocked (${S.policies.filter((p) => p.enabled).length} fleet synced)`
+                          : a.fgTab === 'schedule'
+                            ? 'Block apps automatically, every week.'
+                            : a.fgTab === 'stats'
+                              ? 'See how your focus is going.'
+                              : a.fgTab === 'device'
+                                ? 'Fleet sync & anti-tamper guards.'
+                                : a.fgTab === 'vpn'
+                                  ? 'VpnService 10.1.1.1/32 DNS Sinkhole'
+                                  : 'Block distracting apps while you work.'}
+                      </div>
+                    </div>
                     <button
-                      key={k}
-                      onClick={() => onSelectFgTab(k)}
-                      className={`flex-1 rounded py-1 text-[10px] font-bold ${a.fgTab === k ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                      onClick={() => onSelectFgTab(a.fgTab === 'vpn' ? 'device' : 'vpn')}
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold transition ${a.fgTab === 'vpn'
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500/50'
+                        }`}
                     >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                {a.fgTab === 'home' && (
-                  <>
-                    <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 p-3">
-                      <svg width="68" height="68" className="-rotate-90 shrink-0">
-                        <circle cx="34" cy="34" r="30" stroke="#293650" strokeWidth="7" fill="none" />
-                        <circle
-                          cx="34"
-                          cy="34"
-                          r="30"
-                          stroke={ringColor}
-                          strokeWidth="7"
-                          fill="none"
-                          strokeLinecap="round"
-                          strokeDasharray={C}
-                          strokeDashoffset={C * (1 - frac)}
-                        />
-                      </svg>
-                      <div>
-                        <div className="font-mono text-[9px] text-slate-400">ATTENTION BUDGET</div>
-                        <div className="text-2xl font-extrabold" style={{ color: ringColor }}>
-                          {used}
-                          <span className="text-xs text-slate-400">/{tot}m</span>
-                        </div>
-                        <div className="text-[10px] text-slate-400">{Math.max(0, tot - used)}m remaining today</div>
-                      </div>
-                    </div>
-                    <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-3 text-xs">
-                      <div className="flex items-center justify-between">
-                        <b>YouTube</b>
-                        <span className="font-mono text-[11px]">{S.usage['youtube.com']}/{ytLimit}m</span>
-                        <button onClick={() => onSelectScreen('youtube')} className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-bold">
-                          Open
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <b>Instagram</b>
-                        <span className="font-mono text-[11px]">{S.usage['instagram.com']}/20m</span>
-                        <button onClick={() => onSelectScreen('instagram')} className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-bold">
-                          Open
-                        </button>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {a.fgTab === 'vpn' && (
-                  <>
-                    <div className="rounded-xl border border-slate-800 bg-slate-900 p-2.5">
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span>VpnService TUN (10.1.1.1/32)</span>
-                        <input type="checkbox" checked={a.vpn} onChange={onToggleVpn} className="accent-emerald-500" />
-                      </div>
-                      <div className="mt-1 font-mono text-[9.5px] text-emerald-400">● FocusGuardVpnThread · RFC 1035 NXDOMAIN</div>
-                    </div>
-                    <div className="h-44 overflow-y-auto rounded-lg border border-slate-800 bg-[#05080f] p-2 font-mono text-[9.5px] leading-relaxed">
-                      {a.pkts.slice(-16).map((p, i) =>
-                        p.doh ? (
-                          <div key={i} className="text-amber-400">
-                            ⚠ TCP 1.1.1.1:443 TLS (DoH) — opaque
-                          </div>
-                        ) : (
-                          <div key={i} className={p.block ? 'text-red-300' : 'text-slate-400'}>
-                            {p.block ? '✕' : '→'} Q {p.q} {p.block ? <b>NXDOMAIN [31B]</b> : 'FORWARDED'}
-                          </div>
-                        )
-                      )}
-                    </div>
-                    <div className="flex gap-1.5">
-                      <button onClick={onDig} className="flex-1 rounded bg-slate-800 py-1 text-[10px] font-semibold">
-                        Query youtube.com
-                      </button>
-                      <button onClick={onTestDoh} className="flex-1 rounded bg-amber-500/20 py-1 text-[10px] font-bold text-amber-300">
-                        Test DoH :443
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {a.fgTab === 'device' && (
-                  <div className="rounded-xl border border-slate-800 bg-slate-900 p-3 text-xs">
-                    <b>Pairing &amp; BootReceiver</b>
-                    <div className="mt-1 font-mono text-[10px] text-slate-400">
-                      {a.paired ? `Paired (Ed25519) · Room DB cache v${a.ver}` : 'Awaiting MacBook Owner Approval (FG-RUET27)…'}
-                    </div>
-                    <button onClick={onReboot} className="mt-3 flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-[11px] font-bold hover:bg-slate-700">
-                      <RotateCw className="h-3.5 w-3.5" /> Simulate Reboot (BootReceiver)
+                      {a.vpn ? 'VPN ●' : 'VPN OFF'}
                     </button>
                   </div>
-                )}
+
+                  {/* TAB 1: FOCUS (home) */}
+                  {a.fgTab === 'home' && (
+                    <>
+                      {(S.lockdown.android || 0) > 0 && (
+                        <div className="space-y-1.5 rounded-xl border border-red-500/50 bg-red-950/70 p-2.5">
+                          <div className="text-[11px] font-bold text-red-200">Remote Controller Lockdown</div>
+                          <div className="text-[10px] text-red-200/80">
+                            Command Center lock · {fmtTime(S.lockdown.android || 0)}
+                          </div>
+                          <button
+                            onClick={() => onAskExtension('lockdown')}
+                            className="rounded-full bg-indigo-300 px-2.5 py-1 text-[10px] font-bold text-indigo-950"
+                          >
+                            Ask Controller (+15m)
+                          </button>
+                        </div>
+                      )}
+
+                      {a.paired && (
+                        <div className="flex items-center justify-between rounded-xl bg-indigo-950/90 px-2.5 py-2 ring-1 ring-indigo-500/30">
+                          <div className="min-w-0">
+                            <div className="text-[10.5px] font-bold text-indigo-200">Fleet Synced · v{a.ver}</div>
+                            <div className="truncate text-[9px] text-indigo-300/80">
+                              Pixel 8 Pro (2203027) · {a.blockedApps.length} targets
+                            </div>
+                          </div>
+                          <button
+                            onClick={onSyncNow}
+                            className="flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2 py-1 text-[10px] font-bold text-indigo-200 hover:bg-indigo-500/35"
+                          >
+                            <RefreshCw className="h-2.5 w-2.5" /> Sync
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Active Countdown Ring OR Session Duration Launcher */}
+                      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 text-center">
+                        {(a.focusLeft ?? 0) > 0 || (S.focusLeft ?? 0) > 0 ? (
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-semibold text-slate-200">Focus session running</div>
+                            <div className="mx-auto flex h-24 w-24 items-center justify-center rounded-full border-[5px] border-teal-500/80 bg-slate-950 font-mono text-xl font-extrabold text-white">
+                              {fmtTime(a.focusLeft || S.focusLeft || 0)}
+                            </div>
+                            <div className="text-[9.5px] text-slate-400">
+                              Blocked apps stay locked until the timer reaches zero.
+                            </div>
+                            <button
+                              onClick={onStopFocus}
+                              disabled={a.strict}
+                              className="text-[10px] font-semibold text-indigo-300 disabled:opacity-40"
+                            >
+                              {a.strict ? 'Strict mode locked' : 'Emergency unlock'}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-semibold text-slate-200">
+                              {a.alwaysOn ? 'Always-on blocking is on' : 'Ready to focus'}
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {[15, 25, 45, 60].map((m) => (
+                                <button
+                                  key={m}
+                                  onClick={() => setFocusMins(m)}
+                                  className={`rounded-lg border py-1 text-[10px] font-bold ${focusMins === m
+                                      ? 'border-teal-500 bg-teal-900/50 text-teal-200'
+                                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                                    }`}
+                                >
+                                  {m === 60 ? '1h' : `${m}m`}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              onClick={() => onStartFocus(focusMins)}
+                              className="w-full rounded-full bg-indigo-300 py-1.5 text-[11px] font-extrabold text-indigo-950 hover:bg-indigo-200"
+                            >
+                              Start {focusMins}-minute focus
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Stat Tiles matching FocusScreen */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div className="rounded-xl border border-slate-800 bg-slate-900 p-2">
+                          <div className="font-mono text-sm font-extrabold text-white">1</div>
+                          <div className="text-[8.5px] text-slate-400">Day streak</div>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-slate-900 p-2">
+                          <div className="font-mono text-sm font-extrabold" style={{ color: ringColor }}>
+                            {used}/{tot}m
+                          </div>
+                          <div className="text-[8.5px] text-slate-400">Shared budget</div>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-slate-900 p-2">
+                          <div className="font-mono text-sm font-extrabold text-white">{a.blocksToday}</div>
+                          <div className="text-[8.5px] text-slate-400">Blocks today</div>
+                        </div>
+                      </div>
+
+                      {/* Always-On Toggle + Quick App Launchers */}
+                      <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-[10.5px]">
+                        <div>
+                          <div className="font-semibold text-white">Always-on blocking</div>
+                          <div className="text-[9px] text-slate-400">Accessibility service armed</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={a.alwaysOn}
+                          onChange={onToggleAlwaysOn}
+                          className="accent-indigo-400"
+                        />
+                      </label>
+
+                      <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-2 text-[10px]">
+                        <svg width="38" height="38" className="-rotate-90 shrink-0">
+                          <circle cx="19" cy="19" r="15" stroke="#293650" strokeWidth="4" fill="none" />
+                          <circle
+                            cx="19"
+                            cy="19"
+                            r="15"
+                            stroke={ringColor}
+                            strokeWidth="4"
+                            fill="none"
+                            strokeLinecap="round"
+                            strokeDasharray={2 * Math.PI * 15}
+                            strokeDashoffset={2 * Math.PI * 15 * (1 - frac)}
+                          />
+                        </svg>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex justify-between">
+                            <span>YouTube</span>
+                            <span className="font-mono text-slate-300">{S.usage['youtube.com']}/{ytLimit}m</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Instagram</span>
+                            <span className="font-mono text-slate-300">{S.usage['instagram.com']}/20m</span>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => onSelectScreen('youtube')}
+                          className="rounded-lg bg-slate-800 px-2 py-1 text-[9.5px] font-bold text-white hover:bg-slate-700"
+                        >
+                          Test YT
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {/* TAB 2: APPS */}
+                  {a.fgTab === 'apps' && (
+                    <div className="space-y-1.5">
+                      {[
+                        { pkg: 'youtube.com', name: 'YouTube', fleet: true },
+                        { pkg: 'instagram.com', name: 'Instagram', fleet: true },
+                        { pkg: 'chrome', name: 'WebView Shell', fleet: true },
+                        { pkg: 'ruet.ac.bd', name: 'RUET Portal (Allow)', fleet: false },
+                      ].map((item) => {
+                        const checked = a.blockedApps.includes(item.pkg);
+                        return (
+                          <label
+                            key={item.pkg}
+                            className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2"
+                          >
+                            <div>
+                              <div className="text-[11px] font-semibold text-white">{item.name}</div>
+                              {item.fleet && checked && (
+                                <div className="text-[9px] text-indigo-300">Synced by fleet policy</div>
+                              )}
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => onToggleBlockedApp(item.pkg)}
+                              className="accent-indigo-400"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* TAB 3: SCHEDULE */}
+                  {a.fgTab === 'schedule' && (
+                    <div className="space-y-2">
+                      {a.schedules.map((sc) => (
+                        <div
+                          key={sc.id}
+                          className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 p-2.5"
+                        >
+                          <div>
+                            <div className="text-xs font-bold text-white">{sc.name}</div>
+                            <div className="text-[10px] text-slate-300">{sc.window}</div>
+                            <div className="text-[9px] text-slate-400">{sc.days}</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={sc.enabled}
+                            onChange={() => onToggleSchedule(sc.id)}
+                            className="accent-indigo-400"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* TAB 4: STATS */}
+                  {a.fgTab === 'stats' && (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div className="rounded-xl border border-slate-800 bg-slate-900 p-2">
+                          <div className="font-mono text-sm font-extrabold">{a.sessionsDone}</div>
+                          <div className="text-[9px] text-slate-400">Sessions done</div>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-slate-900 p-2">
+                          <div className="font-mono text-sm font-extrabold">{a.blocksToday}</div>
+                          <div className="text-[9px] text-slate-400">Distractions blocked</div>
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-800 bg-slate-900 p-2.5">
+                        <div className="mb-2 text-[10.5px] font-bold">Focus minutes, last 7 days</div>
+                        <div className="flex h-20 items-end gap-1.5">
+                          {[
+                            { d: 'M', h: 25 },
+                            { d: 'T', h: 45 },
+                            { d: 'W', h: 20 },
+                            { d: 'T', h: 60 },
+                            { d: 'F', h: 35 },
+                            { d: 'S', h: 15 },
+                            { d: 'S', h: Math.min(100, a.focusMinutesToday * 2), today: true },
+                          ].map((b, i) => (
+                            <div key={i} className="flex flex-1 flex-col items-center gap-1">
+                              <div
+                                className={`w-full rounded-t ${b.today ? 'bg-indigo-300' : 'bg-indigo-400/35'}`}
+                                style={{ height: `${Math.max(10, b.h)}%` }}
+                              />
+                              <span className={`text-[8.5px] ${b.today ? 'font-bold text-white' : 'text-slate-400'}`}>
+                                {b.d}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-800 bg-slate-900 p-2.5 text-[10px]">
+                        <div className="mb-1 font-bold text-white">Most blocked apps</div>
+                        <div className="flex justify-between text-slate-300">
+                          <span>YouTube</span>
+                          <span className="font-mono font-bold text-indigo-300">{a.blocksToday}×</span>
+                        </div>
+                        <div className="flex justify-between text-slate-300">
+                          <span>WebView Shell</span>
+                          <span className="font-mono font-bold text-indigo-300">1×</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SUB-VIEW: VPN DNS (Preserved for Viva Step 10 & Step 14) */}
+                  {a.fgTab === 'vpn' && (
+                    <>
+                      <div className="rounded-xl border border-slate-800 bg-slate-900 p-2.5">
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span>VpnService TUN (10.1.1.1/32)</span>
+                          <input type="checkbox" checked={a.vpn} onChange={onToggleVpn} className="accent-emerald-500" />
+                        </div>
+                        <div className="mt-1 font-mono text-[9.5px] text-emerald-400">● FocusGuardVpnThread · RFC 1035 NXDOMAIN</div>
+                      </div>
+                      <div className="h-44 overflow-y-auto rounded-lg border border-slate-800 bg-[#05080f] p-2 font-mono text-[9.5px] leading-relaxed">
+                        {a.pkts.slice(-16).map((p, i) =>
+                          p.doh ? (
+                            <div key={i} className="text-amber-400">
+                              ⚠ TCP 1.1.1.1:443 TLS (DoH) — opaque
+                            </div>
+                          ) : (
+                            <div key={i} className={p.block ? 'text-red-300' : 'text-slate-400'}>
+                              {p.block ? '✕' : '→'} Q {p.q} {p.block ? <b>NXDOMAIN [31B]</b> : 'FORWARDED'}
+                            </div>
+                          )
+                        )}
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button onClick={onDig} className="flex-1 rounded bg-slate-800 py-1 text-[10px] font-semibold">
+                          Query youtube.com
+                        </button>
+                        <button onClick={onTestDoh} className="flex-1 rounded bg-amber-500/20 py-1 text-[10px] font-bold text-amber-300">
+                          Test DoH :443
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {/* TAB 5: SETTINGS (device) */}
+                  {a.fgTab === 'device' && (
+                    <div className="space-y-2 text-[10.5px]">
+                      <div className={`rounded-xl border p-2.5 ${a.paired ? 'border-teal-500/40 bg-teal-950/60' : 'border-slate-800 bg-slate-900'}`}>
+                        <div className="flex items-center gap-1.5 font-bold text-white">
+                          <CheckCircle2 className={`h-3.5 w-3.5 ${a.paired ? 'text-teal-300' : 'text-amber-300'}`} />
+                          {a.paired ? 'FocusGuard Fleet Connected' : 'Pair with FocusGuard Backend'}
+                        </div>
+                        {a.paired ? (
+                          <>
+                            <div className="mt-1 font-mono text-[9px] text-teal-200/80">
+                              Pixel 8 Pro (2203027) · Policy v{a.ver} · {a.blockedApps.length} targets
+                            </div>
+                            <div className="mt-2 flex gap-1.5">
+                              <button onClick={onSyncNow} className="flex-1 rounded-full bg-indigo-300 py-1 text-[10px] font-bold text-indigo-950">
+                                Sync Now
+                              </button>
+                              <button onClick={() => onAskExtension('youtube.com')} className="flex-1 rounded-full border border-teal-400/50 py-1 text-[10px] font-bold text-teal-200">
+                                Ask +15m
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="mt-2 space-y-1.5">
+                            <input
+                              value={pairDraft}
+                              onChange={(e) => setPairDraft(e.target.value.toUpperCase())}
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px]"
+                              placeholder="FG-XXXXXX"
+                            />
+                            <button
+                              onClick={() => onRequestPair(pairDraft)}
+                              className="w-full rounded-full bg-indigo-300 py-1 text-[10px] font-bold text-indigo-950"
+                            >
+                              Pair Device
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-900 p-2.5">
+                        <label className="flex cursor-pointer items-center justify-between">
+                          <span>Strict mode</span>
+                          <input type="checkbox" checked={a.strict} onChange={onToggleStrict} className="accent-indigo-400" />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between">
+                          <span>Protect FocusGuard</span>
+                          <input type="checkbox" checked={a.protectSettings} onChange={onToggleProtect} className="accent-indigo-400" />
+                        </label>
+                        <div className="text-[9.5px] text-emerald-400">● Accessibility service: on</div>
+                      </div>
+
+                      <div className="flex gap-1.5">
+                        <button onClick={() => onSelectFgTab('vpn')} className="flex-1 rounded-lg bg-slate-800 py-1.5 text-[10px] font-bold hover:bg-slate-700">
+                          VPN DNS Inspector
+                        </button>
+                        <button onClick={onReboot} className="flex items-center justify-center gap-1 rounded-lg bg-slate-800 px-2 py-1.5 text-[10px] font-bold hover:bg-slate-700">
+                          <RotateCw className="h-3 w-3" /> Boot
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Real Material 3 5-Tab Bottom Bar inside FocusGuard App */}
+                <div className="grid grid-cols-5 border-t border-slate-800 bg-[#0d1426] py-1 text-center">
+                  {(
+                    [
+                      ['home', 'Focus', Clock],
+                      ['apps', 'Apps', AppWindow],
+                      ['schedule', 'Schedule', CalendarDays],
+                      ['stats', 'Stats', BarChart3],
+                      ['device', 'Settings', SettingsIcon],
+                    ] as [AndroidFgTab, string, React.FC<{ className?: string }>][]
+                  ).map(([tabKey, lbl, Icon]) => {
+                    const active = a.fgTab === tabKey || (tabKey === 'device' && a.fgTab === 'vpn');
+                    return (
+                      <button
+                        key={tabKey}
+                        onClick={() => onSelectFgTab(tabKey)}
+                        className={`flex flex-col items-center gap-0.5 py-0.5 text-[8.5px] font-semibold ${active ? 'text-teal-300' : 'text-slate-400'
+                          }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -536,28 +867,38 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
                     : 'bg-gradient-to-b from-slate-950/95 to-purple-950/95'
                   }`}
               >
-                <div className="flex h-13 w-13 items-center justify-center rounded-2xl border border-red-500/50 bg-red-500/20 text-red-400">
+                <div className="flex h-13 w-13 items-center justify-center rounded-2xl border border-indigo-400/40 bg-indigo-500/20 text-indigo-300">
                   {a.overlay.kind === 'lock' ? <Lock className="h-6 w-6" /> : <Ban className="h-6 w-6" />}
                 </div>
+                <div className="font-mono text-[9.5px] font-bold tracking-[0.2em] text-indigo-300">STAY FOCUSED</div>
                 <h3 className="text-base font-extrabold">
-                  {a.overlay.kind === 'lock' ? 'Locked by Controller' : `${a.overlay.app} Blocked`}
+                  {a.overlay.kind === 'lock' ? 'Remote Controller Lockdown' : `${a.overlay.app} is blocked`}
                 </h3>
                 {a.overlay.kind === 'lock' ? (
-                  <div className="font-mono text-2xl font-extrabold text-amber-400">{fmtTime(S.lockdown.android || 0)}</div>
+                  <div className="font-mono text-2xl font-extrabold text-teal-300">{fmtTime(S.lockdown.android || 0)}</div>
                 ) : (
                   <p className="text-[11px] text-slate-300">{a.overlay.reason}</p>
                 )}
-                <button
-                  onClick={() => onAskExtension(a.overlay?.target || 'lockdown')}
-                  className="rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
-                >
-                  Ask Controller +15m
-                </button>
                 {a.overlay.kind === 'block' && (
-                  <button onClick={() => onSelectScreen('launcher')} className="text-[11px] text-slate-400 hover:text-white">
-                    Home Screen
+                  <button
+                    onClick={() => onSelectScreen('launcher')}
+                    className="w-full rounded-full bg-indigo-500 py-1.5 text-xs font-bold text-white hover:bg-indigo-400"
+                  >
+                    Go home
                   </button>
                 )}
+                <button
+                  onClick={() => onAskExtension(a.overlay?.target || 'lockdown')}
+                  className="w-full rounded-full border border-indigo-400/50 bg-indigo-950/90 py-1.5 text-xs font-bold text-indigo-100 hover:bg-indigo-900"
+                >
+                  Ask Controller (+15m)
+                </button>
+                <button
+                  onClick={() => onSelectScreen('focusguard')}
+                  className="text-[10px] text-slate-400 hover:text-white"
+                >
+                  Need to get out? Open FocusGuard
+                </button>
               </motion.div>
             )}
           </AnimatePresence>

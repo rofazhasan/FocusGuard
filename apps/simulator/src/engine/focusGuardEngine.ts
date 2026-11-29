@@ -3,7 +3,7 @@ export type MacApp = 'FocusGuard' | 'Finder' | 'Discord' | 'Terminal';
 export type OwnerTab = 'overview' | 'apps' | 'remote' | 'pair' | 'diag' | 'auth';
 export type WinApp = 'chrome' | 'discord' | 'vscode' | 'agent';
 export type AndroidScreen = 'launcher' | 'focusguard' | 'youtube' | 'instagram' | 'chrome' | 'ruet';
-export type AndroidFgTab = 'home' | 'vpn' | 'device';
+export type AndroidFgTab = 'home' | 'apps' | 'schedule' | 'stats' | 'vpn' | 'device';
 
 export interface SimEvent {
   uuid: string;
@@ -90,6 +90,15 @@ export interface SimState {
     overlay: { kind: 'lock' | 'block'; app?: string; target?: string; reason?: string } | null;
     toast: { title: string; msg: string } | null;
     pkts: Array<{ id: number; q?: string; block?: boolean; doh?: boolean }>;
+    blockedApps: string[];
+    alwaysOn: boolean;
+    strict: boolean;
+    protectSettings: boolean;
+    focusLeft: number | null;
+    blocksToday: number;
+    sessionsDone: number;
+    focusMinutesToday: number;
+    schedules: Array<{ id: string; name: string; window: string; days: string; enabled: boolean }>;
   };
 }
 
@@ -255,6 +264,18 @@ export function createInitialState(): SimState {
         { id: 18981, q: 'github.com', block: false },
         { id: 18988, q: 'tiktokv.com', block: true },
       ],
+      blockedApps: ['youtube.com', 'instagram.com'],
+      alwaysOn: false,
+      strict: false,
+      protectSettings: true,
+      focusLeft: null,
+      blocksToday: 2,
+      sessionsDone: 1,
+      focusMinutesToday: 25,
+      schedules: [
+        { id: 's1', name: 'Study', window: '6:00 PM – 9:00 PM', days: 'Every day', enabled: true },
+        { id: 's2', name: 'Work', window: '9:00 AM – 5:00 PM', days: 'Weekdays', enabled: false },
+      ],
     },
   };
 }
@@ -305,6 +326,10 @@ export function decidePolicy(state: SimState, target: string, devId?: 'win' | 'a
   }
   if (devId && (state.lockdown[devId] || 0) > 0 && !state.allow.includes(target)) {
     return res('BLOCK', `Remote lockdown active (${fmtTime(state.lockdown[devId] || 0)} left).`, 'Emergency Lockdown', 500);
+  }
+  if (devId === 'android' && (state.android.focusLeft || state.android.alwaysOn) && state.android.blockedApps.includes(target)) {
+    const label = state.android.focusLeft ? `Focus session (${fmtTime(state.android.focusLeft)})` : 'Always-on blocking';
+    return res('BLOCK', `${label} via AccessibilityService.`, 'Android App Shield', 400);
   }
   if (state.focusLeft && state.allow.includes(target)) {
     return res('ALLOW', 'Permitted by Focus Allowlist.', 'Focus Allow', 300);

@@ -65,11 +65,23 @@ function enforce(s: SimState): boolean {
   } else if (s.android.overlay?.kind === 'lock') {
     s.android.overlay = null;
   }
-  if (!s.android.overlay && (s.android.screen === 'youtube' || s.android.screen === 'instagram')) {
-    const tgt = s.android.screen === 'youtube' ? 'youtube.com' : 'instagram.com';
+  if (!s.android.overlay && (s.android.screen === 'youtube' || s.android.screen === 'instagram' || s.android.screen === 'chrome')) {
+    const tgt =
+      s.android.screen === 'youtube'
+        ? 'youtube.com'
+        : s.android.screen === 'instagram'
+          ? 'instagram.com'
+          : 'chrome';
+    const appLabel =
+      s.android.screen === 'youtube'
+        ? 'YouTube'
+        : s.android.screen === 'instagram'
+          ? 'Instagram'
+          : 'WebView Shell';
     const r = decidePolicy(s, tgt, 'android');
     if (r.action === 'BLOCK') {
-      s.android.overlay = { kind: 'block', app: s.android.screen === 'youtube' ? 'YouTube' : 'Instagram', target: tgt, reason: r.reason };
+      s.android.overlay = { kind: 'block', app: appLabel, target: tgt, reason: r.reason };
+      s.android.blocksToday += 1;
       triggeredBlock = true;
     }
   }
@@ -283,6 +295,40 @@ export default function App() {
     });
     setPacketPulse((p) => p + 1);
   }, []);
+
+  // Tick active Android/Fleet focus countdowns and lockdowns every second
+  useEffect(() => {
+    const hasTimer =
+      (state.android.focusLeft ?? 0) > 0 ||
+      (state.focusLeft ?? 0) > 0 ||
+      (state.lockdown.android ?? 0) > 0 ||
+      (state.lockdown.win ?? 0) > 0;
+    if (!hasTimer) return;
+    const t = setInterval(() => {
+      setState((prev) => {
+        const next: SimState = structuredClone(prev);
+        if ((next.android.focusLeft ?? 0) > 1) {
+          next.android.focusLeft = (next.android.focusLeft ?? 1) - 1;
+        } else if (next.android.focusLeft === 1) {
+          next.android.focusLeft = null;
+          next.android.sessionsDone += 1;
+          next.android.focusMinutesToday += 1;
+          if (next.android.overlay?.kind === 'block') next.android.overlay = null;
+        }
+        if ((next.focusLeft ?? 0) > 1) next.focusLeft = (next.focusLeft ?? 1) - 1;
+        else if (next.focusLeft === 1) next.focusLeft = null;
+        if ((next.lockdown.android ?? 0) > 1) next.lockdown.android -= 1;
+        else if (next.lockdown.android === 1) {
+          delete next.lockdown.android;
+          if (next.android.overlay?.kind === 'lock') next.android.overlay = null;
+        }
+        if ((next.lockdown.win ?? 0) > 1) next.lockdown.win -= 1;
+        else if (next.lockdown.win === 1) delete next.lockdown.win;
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [state.android.focusLeft, state.focusLeft, state.lockdown.android, state.lockdown.win]);
 
   const step = VIVA_STEPS[stepIdx];
   const used = getBudgetUsed(state);
@@ -724,6 +770,61 @@ export default function App() {
                   mutate((d) => {
                     emitEvent(d, 'android', 'EXTENSION_REQUEST', { target });
                     d.android.toast = { title: 'Request Sent', msg: 'Check MacBook Owner Console!' };
+                  });
+                }}
+                onStartFocus={(mins) => {
+                  playTone('lock');
+                  mutate((d) => {
+                    d.android.focusLeft = mins * 60;
+                    addLog(d, 'sv', `android: started ${mins}m FocusGuard session (AccessibilityService armed)`);
+                  });
+                }}
+                onStopFocus={() => {
+                  playTone('unlock');
+                  mutate((d) => {
+                    d.android.focusLeft = null;
+                    if (d.android.overlay?.kind === 'block') d.android.overlay = null;
+                    addLog(d, 'sv', 'android: Focus session ended via Emergency Unlock');
+                  });
+                }}
+                onToggleAlwaysOn={() =>
+                  mutate((d) => {
+                    d.android.alwaysOn = !d.android.alwaysOn;
+                    addLog(d, 'sv', `android: Always-on blocking ${d.android.alwaysOn ? 'ENABLED' : 'DISABLED'}`);
+                  })
+                }
+                onToggleStrict={() => mutate((d) => { d.android.strict = !d.android.strict; })}
+                onToggleProtect={() => mutate((d) => { d.android.protectSettings = !d.android.protectSettings; })}
+                onToggleBlockedApp={(pkg) =>
+                  mutate((d) => {
+                    const has = d.android.blockedApps.includes(pkg);
+                    d.android.blockedApps = has ? d.android.blockedApps.filter((x) => x !== pkg) : [...d.android.blockedApps, pkg];
+                  })
+                }
+                onToggleSchedule={(id) =>
+                  mutate((d) => {
+                    d.android.schedules = d.android.schedules.map((sc) => (sc.id === id ? { ...sc, enabled: !sc.enabled } : sc));
+                  })
+                }
+                onSyncNow={() => {
+                  playTone('unlock');
+                  mutate((d) => {
+                    d.android.ver = d.version;
+                    while (d.android.queue.length) ingestEvent(d, d.android.queue.shift()!);
+                    d.android.toast = { title: 'Fleet Synced', msg: `Policy v${d.version} & stats synced with :8080` };
+                    addLog(d, 'up', `android → POST /heartbeat + GET /device/policies/sync (v${d.version})`);
+                  });
+                }}
+                onRequestPair={(code) => {
+                  playTone('nudge');
+                  mutate((d) => {
+                    const c = (code || d.pairCode || 'FG-RUET27').trim().toUpperCase();
+                    d.pairCode = c;
+                    if (!d.pendingPair.some((p) => p.device === 'android')) {
+                      d.pendingPair = [...d.pendingPair, { device: 'android', code: c, name: 'Pixel 8 Pro (2203027)' }];
+                    }
+                    d.android.toast = { title: 'Pairing Requested', msg: `Approve ${c} on MacBook Owner Console!` };
+                    addLog(d, 'up', `android → POST /api/v1/pairing/request (${c})`);
                   });
                 }}
               />
