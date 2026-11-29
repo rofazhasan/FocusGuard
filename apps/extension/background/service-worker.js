@@ -561,10 +561,41 @@ async function connectWebSocket(forceReconnect = false) {
           const myId = await getOrCreateDeviceId();
           const isTargeted = (!targetDev || targetDev === 'ALL' || targetDev === myId || targetDev === '5028eea4-8da8-431a-91c7-d637a6837f9f');
           if (isTargeted) {
-            if (cmdType === 'STOP_APP' || cmdType === 'LOCKDOWN_DEVICE') {
+            if (cmdType === 'LOCKDOWN_DEVICE') {
               await applyRemoteLockdown(data);
-            } else if (cmdType === 'RESUME_APP' || cmdType === 'UNLOCK_DEVICE') {
+            } else if (cmdType === 'STOP_APP' || cmdType === 'BLOCK_APP') {
+              const target = data?.payload?.target || data?.target || '';
+              await fetchPoliciesFromServer();
+              if (target && typeof chrome !== 'undefined' && chrome.notifications) {
+                chrome.notifications.create({
+                  type: 'basic',
+                  iconUrl: '../icons/icon128.png',
+                  title: 'Blocked by FocusGuard Server',
+                  message: data?.payload?.reason || `Restricted: ${target}`
+                });
+              }
+              if (sessionTracker.currentTabId && sessionTracker.currentDomain && target &&
+                DomainMatcher.isDomainMatch(sessionTracker.currentDomain, target)) {
+                const evalResult = policyEngine.evaluate(sessionTracker.currentDomain);
+                if (evalResult.action === 'BLOCK') {
+                  redirectToBlockPage(sessionTracker.currentTabId, sessionTracker.currentDomain, evalResult);
+                }
+              }
+              if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', `Applied block for ${target || 'policy'}`);
+            } else if (cmdType === 'UNLOCK_DEVICE') {
               await removeRemoteLockdown(data);
+            } else if (cmdType === 'RESUME_APP' || cmdType === 'UNBLOCK_APP') {
+              const target = data?.payload?.target || data?.target || '';
+              await fetchPoliciesFromServer();
+              if (typeof chrome !== 'undefined' && chrome.notifications) {
+                chrome.notifications.create({
+                  type: 'basic',
+                  iconUrl: '../icons/icon128.png',
+                  title: 'Unlocked by FocusGuard Server',
+                  message: data?.payload?.message || `Allowed: ${target || 'Requested target'}`
+                });
+              }
+              if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', `Unlocked ${target || 'target'}`);
             } else if (cmdType === 'SEND_MESSAGE') {
               const msgText = data?.payload?.message || 'Please check in with your FocusGuard controller.';
               if (typeof chrome !== 'undefined' && chrome.notifications) {
@@ -767,12 +798,15 @@ if (chrome.alarms) {
     if (alarm.name === 'fg_reconnect_watchdog') {
       if (!wsConnection || wsConnection.readyState !== WebSocket.OPEN) {
         connectWebSocket();
+        syncPoliciesFromCloud();
       }
     }
 
     if (alarm.name === 'fg_usage_sync') {
       if (!wsConnection || wsConnection.readyState !== WebSocket.OPEN) {
-        connectWebSocket();
+        reconnectAttempts = 0;
+        connectWebSocket(true);
+        syncPoliciesFromCloud();
       } else {
         const devId = await getOrCreateDeviceId();
         wsConnection.send(JSON.stringify({
@@ -1025,6 +1059,17 @@ if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.onCreated) {
         }
       }
     }
+  });
+}
+
+// Auto-recover immediately when browser/network connectivity returns on same Wi-Fi
+if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') {
+  self.addEventListener('online', () => {
+    console.log('[FocusGuard Extension] Network back online — reconnecting immediately...');
+    reconnectAttempts = 0;
+    wsFastCloseCount = 0;
+    connectWebSocket(true);
+    syncPoliciesFromCloud();
   });
 }
 

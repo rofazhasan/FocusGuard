@@ -3,8 +3,10 @@ package devices
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -299,6 +301,8 @@ type DeviceAppItem struct {
 	PolicyID     string `json:"policyId,omitempty"`
 	PolicyName   string `json:"policyName,omitempty"`
 	LimitSeconds int    `json:"limitSeconds"`
+	BlockMode    string `json:"blockMode,omitempty"`
+	ExpiresAtMs  int64  `json:"expiresAtMs,omitempty"`
 }
 
 func normalizeAppTargetKey(val string) string {
@@ -354,13 +358,15 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 
 	// Load enabled policies applicable to this device
 	type polMatch struct {
-		id, name, mode string
-		limitSec       int
+		id, name, mode, blockMode string
+		limitSec                  int
+		expiresAtMs               int64
 	}
+	nowMs := time.Now().UTC().UnixMilli()
 	polByKey := make(map[string]polMatch)
 	origByKey := make(map[string]struct{ tType, tVal string })
 	pRows, pErr := h.db.QueryContext(r.Context(), `
-		SELECT p.id, p.name, p.limit_seconds, p.enforcement_mode, pt.target_type, pt.target_value
+		SELECT p.id, p.name, p.limit_seconds, p.enforcement_mode, COALESCE(p.schedule_cron, ''), pt.target_type, pt.target_value
 		FROM policies p
 		JOIN policy_targets pt ON pt.policy_id = p.id
 		WHERE p.user_id = $1 AND p.is_enabled = 1
@@ -372,11 +378,23 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 	if pErr == nil {
 		defer pRows.Close()
 		for pRows.Next() {
-			var pid, pname, mode, tType, tVal string
+			var pid, pname, mode, cron, tType, tVal string
 			var limit int
-			if err := pRows.Scan(&pid, &pname, &limit, &mode, &tType, &tVal); err == nil {
+			if err := pRows.Scan(&pid, &pname, &limit, &mode, &cron, &tType, &tVal); err == nil {
+				var expMs int64
+				bMode := "CAP"
+				if strings.HasPrefix(cron, "BLOCK_UNTIL:") {
+					expMs, _ = strconv.ParseInt(strings.TrimPrefix(cron, "BLOCK_UNTIL:"), 10, 64)
+					if expMs > 0 && nowMs >= expMs {
+						_, _ = h.db.ExecContext(r.Context(), `UPDATE policies SET is_enabled = 0 WHERE id = $1`, pid)
+						continue
+					}
+					bMode = "TIMER"
+				} else if limit == 0 && strings.ToUpper(mode) != "ALLOW" {
+					bMode = "INDEFINITE"
+				}
 				key := normalizeAppTargetKey(tVal)
-				polByKey[key] = polMatch{id: pid, name: pname, mode: mode, limitSec: limit}
+				polByKey[key] = polMatch{id: pid, name: pname, mode: mode, limitSec: limit, blockMode: bMode, expiresAtMs: expMs}
 				origByKey[key] = struct{ tType, tVal string }{tType: strings.ToUpper(tType), tVal: tVal}
 			}
 		}
@@ -467,6 +485,8 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 				PolicyID:     pol.id,
 				PolicyName:   pol.name,
 				LimitSeconds: pol.limitSec,
+				BlockMode:    pol.blockMode,
+				ExpiresAtMs:  pol.expiresAtMs,
 			})
 		}
 	}
@@ -492,6 +512,8 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 				PolicyID:     pol.id,
 				PolicyName:   pol.name,
 				LimitSeconds: pol.limitSec,
+				BlockMode:    pol.blockMode,
+				ExpiresAtMs:  pol.expiresAtMs,
 			})
 		}
 	}
@@ -520,19 +542,18 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 		if seen[k] || orig.tType == "CATEGORY" {
 			continue
 		}
-		if !isExt && orig.tType == "WEBSITE" {
-			continue
-		}
 		pol := polByKey[k]
 		items = append(items, DeviceAppItem{
 			Name:         orig.tVal,
 			Target:       orig.tVal,
 			TargetType:   orig.tType,
-			Category:     "Policy Target",
+			Category:     ifEmpty(orig.tType, "Policy Target"),
 			IsBlocked:    strings.ToUpper(pol.mode) != "ALLOW",
 			PolicyID:     pol.id,
 			PolicyName:   pol.name,
 			LimitSeconds: pol.limitSec,
+			BlockMode:    pol.blockMode,
+			ExpiresAtMs:  pol.expiresAtMs,
 		})
 	}
 
@@ -568,10 +589,11 @@ func ifEmpty(a, b string) string {
 }
 
 type DeviceAppActionRequest struct {
-	TargetValue  string `json:"targetValue"`
-	TargetType   string `json:"targetType"`
-	AppName      string `json:"appName"`
-	LimitSeconds int    `json:"limitSeconds"`
+	TargetValue     string `json:"targetValue"`
+	TargetType      string `json:"targetType"`
+	AppName         string `json:"appName"`
+	LimitSeconds    int    `json:"limitSeconds"`
+	DurationMinutes int    `json:"durationMinutes"`
 }
 
 func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
@@ -594,7 +616,11 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 	}
 	tType := strings.ToUpper(strings.TrimSpace(req.TargetType))
 	if tType == "" {
-		tType = "APP"
+		if strings.Contains(targetVal, ".") && !strings.HasPrefix(targetVal, "com.") && !strings.HasPrefix(targetVal, "org.") && !strings.HasPrefix(targetVal, "net.") && !strings.HasPrefix(targetVal, "app.") {
+			tType = "WEBSITE"
+		} else {
+			tType = "APP"
+		}
 	}
 	displayName := ifEmpty(req.AppName, targetVal)
 
@@ -612,7 +638,17 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	policyID := uuid.New().String()
 	polName := "Block " + displayName + " (" + devName + ")"
-	if req.LimitSeconds > 0 {
+	scheduleCron := ""
+	blockMode := "INDEFINITE"
+	var expiresAtMs int64
+	if req.DurationMinutes > 0 {
+		expiresAtMs = now.Add(time.Duration(req.DurationMinutes) * time.Minute).UnixMilli()
+		scheduleCron = fmt.Sprintf("BLOCK_UNTIL:%d", expiresAtMs)
+		blockMode = "TIMER"
+		polName = fmt.Sprintf("Timer %dm: %s (%s)", req.DurationMinutes, displayName, devName)
+		req.LimitSeconds = 0
+	} else if req.LimitSeconds > 0 {
+		blockMode = "CAP"
 		polName = displayName + " Cap (" + devName + ")"
 	}
 
@@ -642,9 +678,9 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, err := h.db.ExecContext(r.Context(), `
-		INSERT INTO policies (id, user_id, name, limit_seconds, period, timezone, enforcement_mode, is_enabled, version, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, 'DAILY', 'UTC', 'BLOCK', 1, 1, $5, $5)
-	`, policyID, claims.UserID.String(), polName, req.LimitSeconds, now)
+		INSERT INTO policies (id, user_id, name, limit_seconds, period, schedule_cron, timezone, enforcement_mode, is_enabled, version, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'DAILY', $5, 'UTC', 'BLOCK', 1, 1, $6, $6)
+	`, policyID, claims.UserID.String(), polName, req.LimitSeconds, scheduleCron, now)
 	if err != nil {
 		apierror.Write(w, http.StatusInternalServerError, apierror.CodeInternalError, "Failed to create block policy", reqID)
 		return
@@ -657,11 +693,20 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 	`, policyID, deviceIDStr)
 	_, _ = h.db.ExecContext(r.Context(), `UPDATE devices SET policy_version = policy_version + 1 WHERE id = $1`, deviceIDStr)
 
-	if req.LimitSeconds == 0 && tType == "APP" {
+	if req.LimitSeconds == 0 || req.DurationMinutes > 0 {
+		reasonMsg := "Blocked indefinitely by Server"
+		if req.DurationMinutes > 0 {
+			reasonMsg = fmt.Sprintf("Blocked for %dm timer by Server", req.DurationMinutes)
+		}
 		cmdPayload, _ := json.Marshal(map[string]interface{}{
-			"target":      targetVal,
-			"targetValue": targetVal,
-			"reason":      "Blocked remotely from FocusGuard Command Center",
+			"target":          targetVal,
+			"targetValue":     targetVal,
+			"targetType":      tType,
+			"appName":         displayName,
+			"blockMode":       blockMode,
+			"durationMinutes": req.DurationMinutes,
+			"expiresAtMs":     expiresAtMs,
+			"reason":          reasonMsg,
 		})
 		_, _ = h.db.ExecContext(r.Context(), `
 			INSERT INTO remote_commands (id, device_id, issued_by, command_type, payload, issued_at, expires_at, status)
@@ -672,27 +717,47 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 	_, _ = h.db.ExecContext(r.Context(), `
 		INSERT INTO audit_logs (id, user_id, device_id, action, details, timestamp)
 		VALUES ($1, $2, $3, 'DEVICE_APP_BLOCKED', $4, CURRENT_TIMESTAMP)
-	`, uuid.New().String(), claims.UserID.String(), deviceIDStr, "Blocked "+displayName+" ("+targetVal+") on "+devName)
+	`, uuid.New().String(), claims.UserID.String(), deviceIDStr, "Blocked "+displayName+" ("+targetVal+" • "+blockMode+") on "+devName)
 
 	if h.wsHub != nil {
 		h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
-			Event:   "POLICY_UPDATED",
-			Payload: map[string]interface{}{"policyId": policyID, "deviceId": deviceIDStr, "targetValue": targetVal},
+			Event: "POLICY_UPDATED",
+			Payload: map[string]interface{}{
+				"policyId":        policyID,
+				"deviceId":        deviceIDStr,
+				"targetValue":     targetVal,
+				"targetType":      tType,
+				"blockMode":       blockMode,
+				"expiresAtMs":     expiresAtMs,
+				"durationMinutes": req.DurationMinutes,
+			},
 		})
-		if req.LimitSeconds == 0 && tType == "APP" {
+		if req.LimitSeconds == 0 || req.DurationMinutes > 0 {
 			h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
-				Event:   "REMOTE_COMMAND",
-				Payload: map[string]interface{}{"deviceId": deviceIDStr, "commandType": "STOP_APP", "target": targetVal},
+				Event: "REMOTE_COMMAND",
+				Payload: map[string]interface{}{
+					"deviceId":        deviceIDStr,
+					"commandType":     "STOP_APP",
+					"target":          targetVal,
+					"targetType":      tType,
+					"appName":         displayName,
+					"blockMode":       blockMode,
+					"durationMinutes": req.DurationMinutes,
+					"expiresAtMs":     expiresAtMs,
+				},
 			})
 		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":  true,
-		"policyId": policyID,
-		"deviceId": deviceIDStr,
-		"target":   targetVal,
+		"success":     true,
+		"policyId":    policyID,
+		"deviceId":    deviceIDStr,
+		"target":      targetVal,
+		"targetType":  tType,
+		"blockMode":   blockMode,
+		"expiresAtMs": expiresAtMs,
 	})
 }
 
@@ -789,10 +854,13 @@ func (h *Handler) UnblockDeviceApp(w http.ResponseWriter, r *http.Request) {
 
 		now := time.Now().UTC()
 		_, _ = h.db.ExecContext(r.Context(), `UPDATE devices SET policy_version = policy_version + 1 WHERE id = $1`, deviceIDStr)
+		displayName := ifEmpty(req.AppName, targetVal)
 		cmdPayload, _ := json.Marshal(map[string]interface{}{
 			"target":      targetVal,
 			"targetValue": targetVal,
-			"reason":      "Unblocked remotely from FocusGuard Command Center",
+			"appName":     displayName,
+			"reason":      "Unlocked by Server: " + displayName,
+			"message":     "Unlocked by Server: " + displayName,
 		})
 		_, _ = h.db.ExecContext(r.Context(), `
 			INSERT INTO remote_commands (id, device_id, issued_by, command_type, payload, issued_at, expires_at, status)

@@ -194,14 +194,15 @@ fun FocusScreen(state: FocusUiState, now: State<Long>) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val netLabel = if (state.serverOnline) "🟢 Connected" else "🟡 Offline (Auto-Reconnecting)"
                             Text(
-                                text = "Fleet Synced • v${state.policyVersion}",
+                                text = "Fleet Synced • v${state.policyVersion} • $netLabel",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${state.deviceName} • ${state.remoteBlocked.size} policy targets",
+                                text = "${state.deviceName} • ${state.remoteBlocked.size + state.remoteTimedBlocks.size} apps, ${state.remoteBlockedWebsites.size} sites",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )

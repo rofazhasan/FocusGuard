@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -467,6 +468,19 @@ func (h *Handler) SyncDevicePolicies(w http.ResponseWriter, r *http.Request) {
 					p.IsEnabled = (isEnabledInt == 1)
 					if cron.Valid {
 						p.ScheduleCron = cron.String
+					}
+					if strings.HasPrefix(p.ScheduleCron, "BLOCK_UNTIL:") {
+						ms, _ := strconv.ParseInt(strings.TrimPrefix(p.ScheduleCron, "BLOCK_UNTIL:"), 10, 64)
+						if ms > 0 && time.Now().UTC().UnixMilli() >= ms {
+							_, _ = h.db.ExecContext(r.Context(), `UPDATE policies SET is_enabled = 0 WHERE id = $1`, idStr)
+							continue
+						}
+						if ms > 0 {
+							p.ExpiresAtMs = ms
+							p.BlockMode = "TIMER"
+						}
+					} else if p.LimitSeconds == 0 && p.EnforcementMode == ModeBlock {
+						p.BlockMode = "INDEFINITE"
 					}
 					if p.Version > maxVersion {
 						maxVersion = p.Version

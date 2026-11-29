@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -13,6 +16,7 @@ import android.os.Looper
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +37,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class PairOutcome(
@@ -50,14 +55,20 @@ data class PendingCommand(
     val reason: String,
     val target: String,
     val durationMinutes: Int,
-    val url: String = ""
+    val url: String = "",
+    val targetType: String = "",
+    val blockMode: String = "",
+    val expiresAtMs: Long = 0L,
+    val appName: String = ""
 )
 
 data class SyncedPolicyResult(
     val policyVersion: Int,
     val blockedPackages: Set<String>,
     val allowedPackages: Set<String>,
-    val enabledPolicyCount: Int
+    val enabledPolicyCount: Int,
+    val blockedWebsites: Set<String> = emptySet(),
+    val timedBlocks: Map<String, Long> = emptyMap()
 )
 
 data class SyncOutcome(
@@ -130,29 +141,70 @@ object BackendMapper {
         return emptySet()
     }
 
+    fun isLikelyDomain(value: String): Boolean {
+        val raw = value.trim().lowercase(Locale.US)
+            .removePrefix("https://").removePrefix("http://").removePrefix("www.")
+            .substringBefore("/").substringBefore(":")
+        if (raw.isBlank() || '.' !in raw) return false
+        if (raw.startsWith("com.") || raw.startsWith("org.") || raw.startsWith("net.") || raw.startsWith("app.") || raw.startsWith("io.github.")) {
+            return false
+        }
+        return true
+    }
+
+    fun normalizeDomainTarget(value: String): String =
+        value.trim().lowercase(Locale.US)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .substringBefore("/")
+            .substringBefore("?")
+            .substringBefore("#")
+            .substringBefore(":")
+
     fun parseSyncedPolicies(jsonText: String): SyncedPolicyResult {
         val root = JSONObject(jsonText)
         val version = root.optInt("policyVersion", 1)
         val policies = root.optJSONArray("policies") ?: JSONArray()
         val blocked = mutableSetOf<String>()
         val allowed = mutableSetOf<String>()
+        val blockedWebs = mutableSetOf<String>()
+        val allowedWebs = mutableSetOf<String>()
+        val timedBlocks = mutableMapOf<String, Long>()
+        val nowMs = System.currentTimeMillis()
         var enabledCount = 0
 
         for (i in 0 until policies.length()) {
             val policy = policies.optJSONObject(i) ?: continue
             if (!policy.optBoolean("isEnabled", true)) continue
+            val expiresAtMs = policy.optLong("expiresAtMs", 0L)
+            if (expiresAtMs > 0L && nowMs >= expiresAtMs) continue
             enabledCount++
             val mode = policy.optString("enforcementMode", "BLOCK").uppercase(Locale.US)
             val targets = policy.optJSONArray("targets") ?: continue
             for (j in 0 until targets.length()) {
                 val target = targets.optJSONObject(j) ?: continue
-                val tType = target.optString("targetType", "")
+                val tType = target.optString("targetType", "").uppercase(Locale.US)
                 val tValue = target.optString("targetValue", "")
+                val isWebTarget = tType == "WEBSITE" || tType == "DOMAIN" || (tType != "APP" && isLikelyDomain(tValue))
                 val pkgs = mapTargetToPackages(tType, tValue)
                 if (mode == "ALLOW") {
                     allowed.addAll(pkgs)
+                    if (isWebTarget) allowedWebs.add(normalizeDomainTarget(tValue))
                 } else {
-                    blocked.addAll(pkgs)
+                    if (expiresAtMs > nowMs) {
+                        pkgs.forEach { timedBlocks[it] = maxOf(timedBlocks[it] ?: 0L, expiresAtMs) }
+                        if (isWebTarget) {
+                            val d = normalizeDomainTarget(tValue)
+                            if (d.isNotBlank()) timedBlocks["web:$d"] = maxOf(timedBlocks["web:$d"] ?: 0L, expiresAtMs)
+                        }
+                    } else {
+                        blocked.addAll(pkgs)
+                        if (isWebTarget) {
+                            val d = normalizeDomainTarget(tValue)
+                            if (d.isNotBlank()) blockedWebs.add(d)
+                        }
+                    }
                 }
             }
         }
@@ -160,7 +212,9 @@ object BackendMapper {
             policyVersion = version,
             blockedPackages = blocked - allowed,
             allowedPackages = allowed,
-            enabledPolicyCount = enabledCount
+            enabledPolicyCount = enabledCount,
+            blockedWebsites = blockedWebs - allowedWebs,
+            timedBlocks = timedBlocks
         )
     }
 
@@ -178,7 +232,11 @@ object BackendMapper {
                     reason = payload.optString("reason", payload.optString("message", "Locked by fleet controller")),
                     target = payload.optString("target", payload.optString("targetValue", "")),
                     durationMinutes = payload.optInt("durationMinutes", 25).coerceIn(1, 240),
-                    url = payload.optString("url", "")
+                    url = payload.optString("url", ""),
+                    targetType = payload.optString("targetType", ""),
+                    blockMode = payload.optString("blockMode", ""),
+                    expiresAtMs = payload.optLong("expiresAtMs", 0L),
+                    appName = payload.optString("appName", "")
                 )
             )
         }
@@ -200,6 +258,50 @@ object FocusBackendClient {
     private var lastDiscoveryAttemptAt = 0L
     @Volatile
     private var lastSyncedAppSeconds: Map<String, Int> = emptyMap()
+    private val networkMonitorRegistered = AtomicBoolean(false)
+    @Volatile
+    private var onSyncListener: (() -> Unit)? = null
+
+    fun setSyncListener(listener: (() -> Unit)?) {
+        onSyncListener = listener
+    }
+
+    fun registerNetworkMonitor(context: Context) {
+        val appCtx = context.applicationContext
+        if (!networkMonitorRegistered.compareAndSet(false, true)) return
+        runCatching {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    triggerImmediateReconnectSync(appCtx)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        if (!FocusPrefs.isServerOnline(appCtx)) {
+                            triggerImmediateReconnectSync(appCtx)
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    FocusPrefs.setServerOnline(appCtx, false)
+                    onSyncListener?.invoke()
+                }
+            })
+        }
+    }
+
+    private fun triggerImmediateReconnectSync(appCtx: Context) {
+        if (!FocusPrefs.isPaired(appCtx)) return
+        Thread {
+            runBlocking {
+                // Allow immediate rediscovery when network transitions back online
+                lastDiscoveryAttemptAt = 0L
+                syncAll(appCtx)
+            }
+        }.start()
+    }
 
     private val FALLBACK_URLS = listOf(
         "http://127.0.0.1:3001/api/v1",
@@ -699,15 +801,17 @@ object FocusBackendClient {
         val topApp = FocusPrefs.lastForegroundLabel(context)
             .ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
 
+        val wasOnline = FocusPrefs.isServerOnline(context)
+
         // 1. Heartbeat (auto-recovers backend IP on Wi-Fi changes without unpairing)
         val hbPayload = JSONObject()
-            .put("appVersion", "1.2")
+            .put("appVersion", "1.3")
             .put("policyVersion", FocusPrefs.policyVersion(context))
             .put("protectionState", stateLabel)
             .put("healthMetadata", buildHealthMetadata(context))
             .put("timestamp", isoNow())
         var hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
-        if (hbResp == null && now - lastDiscoveryAttemptAt > 10_000L) {
+        if (hbResp == null && now - lastDiscoveryAttemptAt > 6_000L) {
             lastDiscoveryAttemptAt = now
             val rediscovered = discoverBackendUrl(context, skipStoredUrl = true)
             if (rediscovered != null && rediscovered != base) {
@@ -716,23 +820,50 @@ object FocusBackendClient {
             }
         }
         if (hbResp == null || hbResp.code !in 200..299) {
+            FocusPrefs.setServerOnline(context, false)
+            onSyncListener?.invoke()
             val code = hbResp?.code ?: 0
-            return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Reconnecting to Wi-Fi server ($code)…")
+            return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Offline / reconnecting ($code)…")
         }
 
-        // 2. Policy Sync
+        FocusPrefs.setServerOnline(context, true)
+        val revokedOfflineGrace = FocusPrefs.clearOfflineAccessOnReconnect(context)
+        if (!wasOnline && revokedOfflineGrace) {
+            val reconnectMsg = "Back Online: Server rules restored — send permission request to unlock"
+            FocusPrefs.setLastNudge(context, reconnectMsg)
+            showRemoteNotification(context, "FocusGuard Back Online", reconnectMsg)
+        }
+
+        // 2. Policy Sync (Apps, Websites, Timed Blocks, Indefinite Blocks)
         var policyVer = FocusPrefs.policyVersion(context)
-        var syncedCount = FocusPrefs.remoteBlockedApps(context).size
+        var syncedCount = FocusPrefs.remoteBlockedApps(context).size + FocusPrefs.remoteBlockedWebsites(context).size
         val polResp = runCatching {
             request("GET", "$base/device/policies/sync?platform=ANDROID", bearerToken = token)
         }.getOrNull()
         if (polResp != null && polResp.code in 200..299) {
             val parsed = runCatching { BackendMapper.parseSyncedPolicies(polResp.body) }.getOrNull()
             if (parsed != null) {
+                val prevApps = FocusPrefs.remoteBlockedApps(context)
+                val prevWebs = FocusPrefs.remoteBlockedWebsites(context)
+                val prevTimed = FocusPrefs.remoteTimedBlocks(context, now)
                 policyVer = parsed.policyVersion
-                syncedCount = parsed.blockedPackages.size
+                syncedCount = parsed.blockedPackages.size + parsed.blockedWebsites.size + parsed.timedBlocks.size
                 FocusPrefs.setPolicyVersion(context, policyVer)
                 FocusPrefs.setRemoteBlockedApps(context, parsed.blockedPackages)
+                FocusPrefs.setRemoteBlockedWebsites(context, parsed.blockedWebsites)
+                FocusPrefs.setRemoteTimedBlocks(context, parsed.timedBlocks)
+
+                val addedCount = (parsed.blockedPackages - prevApps).size +
+                    (parsed.blockedWebsites - prevWebs).size +
+                    (parsed.timedBlocks.keys - prevTimed.keys).size
+                val removedCount = (prevApps - parsed.blockedPackages).size +
+                    (prevWebs - parsed.blockedWebsites).size
+                if (addedCount > 0 && polResp.code == 200) {
+                    // Notice commands also notify immediately for interactive clicks
+                }
+                if (removedCount > 0 && (prevApps.isNotEmpty() || prevWebs.isNotEmpty())) {
+                    // Unlocked notifications also happen cleanly on RESUME_APP or policy deletion
+                }
             }
         }
 
@@ -749,23 +880,58 @@ object FocusBackendClient {
                     }
                     "UNLOCK_DEVICE", "LIFT_LOCKDOWN" -> {
                         FocusPrefs.setRemoteLocked(context, false, "")
-                        showRemoteNotification(context, "FocusGuard Unlocked", "Remote lockdown lifted")
+                        showRemoteNotification(context, "FocusGuard Unlocked", cmd.reason.ifBlank { "Remote lockdown lifted by Server" })
                     }
                     "STOP_APP", "BLOCK_APP" -> {
-                        val mapped = resolveTargetPackages(context, cmd.target)
-                        if (mapped.isNotEmpty()) {
-                            FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) + mapped)
-                        }
-                        if (!FocusPrefs.isFocusActive(context)) {
-                            FocusPrefs.setAlwaysOn(context, true)
+                        val isWeb = cmd.targetType.equals("WEBSITE", true) ||
+                            cmd.targetType.equals("DOMAIN", true) ||
+                            BackendMapper.isLikelyDomain(cmd.target)
+                        val mappedPkgs = resolveTargetPackages(context, cmd.target)
+                        val domain = BackendMapper.normalizeDomainTarget(cmd.target)
+                        val label = cmd.appName.ifBlank { cmd.target }
+                        if (cmd.expiresAtMs > System.currentTimeMillis()) {
+                            val updatedTimed = FocusPrefs.remoteTimedBlocks(context).toMutableMap()
+                            mappedPkgs.forEach { updatedTimed[it] = cmd.expiresAtMs }
+                            if (isWeb && domain.isNotBlank()) updatedTimed["web:$domain"] = cmd.expiresAtMs
+                            FocusPrefs.setRemoteTimedBlocks(context, updatedTimed)
+                            val msg = "Timed Block (${cmd.durationMinutes}m): $label"
+                            FocusPrefs.setLastNudge(context, msg)
+                            showRemoteNotification(context, "FocusGuard Server Timer", msg)
+                        } else {
+                            if (mappedPkgs.isNotEmpty()) {
+                                FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) + mappedPkgs)
+                            }
+                            if (isWeb && domain.isNotBlank()) {
+                                FocusPrefs.setRemoteBlockedWebsites(context, FocusPrefs.remoteBlockedWebsites(context) + domain)
+                            }
+                            val msg = "Blocked indefinitely by Server: $label"
+                            FocusPrefs.setLastNudge(context, msg)
+                            showRemoteNotification(context, "FocusGuard Blocked", msg)
                         }
                     }
                     "RESUME_APP", "UNBLOCK_APP" -> {
-                        val mapped = resolveTargetPackages(context, cmd.target)
-                        if (mapped.isNotEmpty()) {
-                            FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) - mapped)
-                            FocusPrefs.setBlockedApps(context, FocusPrefs.blockedApps(context) - mapped)
+                        val isWeb = cmd.targetType.equals("WEBSITE", true) ||
+                            cmd.targetType.equals("DOMAIN", true) ||
+                            BackendMapper.isLikelyDomain(cmd.target)
+                        val mappedPkgs = resolveTargetPackages(context, cmd.target)
+                        val domain = BackendMapper.normalizeDomainTarget(cmd.target)
+                        val label = cmd.appName.ifBlank { cmd.target }
+                        if (mappedPkgs.isNotEmpty()) {
+                            FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) - mappedPkgs)
+                            FocusPrefs.setBlockedApps(context, FocusPrefs.blockedApps(context) - mappedPkgs)
+                            mappedPkgs.forEach { FocusPrefs.removeOfflineGrant(context, it) }
                         }
+                        if (isWeb && domain.isNotBlank()) {
+                            FocusPrefs.setRemoteBlockedWebsites(context, FocusPrefs.remoteBlockedWebsites(context) - domain)
+                            FocusPrefs.removeOfflineGrant(context, domain)
+                        }
+                        val updatedTimed = FocusPrefs.remoteTimedBlocks(context).toMutableMap()
+                        mappedPkgs.forEach { updatedTimed.remove(it) }
+                        if (domain.isNotBlank()) updatedTimed.remove("web:$domain")
+                        FocusPrefs.setRemoteTimedBlocks(context, updatedTimed)
+                        val unlockText = cmd.reason.ifBlank { "Unlocked by Server: $label" }
+                        FocusPrefs.setLastNudge(context, unlockText)
+                        showRemoteNotification(context, "FocusGuard Unlocked", unlockText)
                     }
                     "START_FOCUS", "REMOTE_FOCUS_START" -> {
                         FocusPrefs.startSession(context, cmd.durationMinutes)
@@ -833,6 +999,7 @@ object FocusBackendClient {
         }
 
         FocusPrefs.setLastSyncAt(context, System.currentTimeMillis())
+        onSyncListener?.invoke()
         SyncOutcome(
             ok = true,
             message = "Synced policy v$policyVer ($syncedCount targets)",
@@ -840,6 +1007,10 @@ object FocusBackendClient {
             syncedAppCount = syncedCount,
             executedCommands = cmdsExecuted
         )
+    }
+
+    fun showSystemNotice(context: Context, title: String, message: String) {
+        showRemoteNotification(context, title, message)
     }
 
     suspend fun requestExtension(context: Context, targetValue: String, minutes: Int, reason: String): Pair<Boolean, String> =

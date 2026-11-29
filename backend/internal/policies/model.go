@@ -45,6 +45,8 @@ type Policy struct {
 	LimitSeconds      int             `json:"limitSeconds"`
 	Period            Period          `json:"period"`
 	ScheduleCron      string          `json:"scheduleCron,omitempty"`
+	BlockMode         string          `json:"blockMode,omitempty"`
+	ExpiresAtMs       int64           `json:"expiresAtMs,omitempty"`
 	Timezone          string          `json:"timezone"`
 	EnforcementMode   EnforcementMode `json:"enforcementMode"`
 	IsEnabled         bool            `json:"isEnabled"`

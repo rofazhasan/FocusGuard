@@ -1176,12 +1176,26 @@ function renderRunningAppsGrid() {
       const safeName = escapeAttr(app.name);
       const safeType = escapeAttr(app.targetType || "APP");
       let badgeHtml = `<span class="kpi-badge badge-blue">INSTALLED</span>`;
-      if (app.isBlocked) badgeHtml = `<span class="kpi-badge badge-red">🛡️ BLOCKED</span>`;
-      else if (app.isForeground) badgeHtml = `<span class="kpi-badge badge-green">● USING NOW</span>`;
+      const nowMs = Date.now();
+      const isTimed = app.expiresAtMs && app.expiresAtMs > nowMs;
+      if (app.isBlocked && isTimed) {
+        const minsLeft = Math.max(1, Math.ceil((app.expiresAtMs - nowMs) / 60000));
+        badgeHtml = `<span class="kpi-badge badge-red">⏱ TIMER • ${minsLeft}m LEFT</span>`;
+      } else if (app.isBlocked) {
+        badgeHtml = `<span class="kpi-badge badge-red">${app.limitSeconds > 0 ? `CAP ${Math.round(app.limitSeconds / 60)}m` : "🔒 BLOCKED FOREVER"}</span>`;
+      } else if (app.isForeground) {
+        badgeHtml = `<span class="kpi-badge badge-green">● USING NOW</span>`;
+      }
 
       const timeStr = app.usedSeconds > 0
         ? (app.usedSeconds >= 60 ? `${Math.round(app.usedSeconds / 60)}m` : `${app.usedSeconds}s`)
         : "0m";
+
+      const ruleText = app.policyName
+        ? (isTimed
+          ? `Server Timer: ${escapeHtml(app.policyName)} (${Math.max(1, Math.ceil((app.expiresAtMs - nowMs) / 60000))}m left)`
+          : `Policy: ${escapeHtml(app.policyName)} (${app.limitSeconds === 0 ? "Indefinite Block" : Math.round(app.limitSeconds / 60) + "m/day"})`)
+        : "";
 
       return `
         <div class="app-control-card ${app.isBlocked ? "app-card-blocked" : ""}">
@@ -1194,13 +1208,14 @@ function renderRunningAppsGrid() {
             ${badgeHtml}
           </div>
 
-          ${app.policyName ? `<div style="font-size: 11px; color: #fca5a5; font-family: var(--font-mono);">Policy: ${escapeHtml(app.policyName)} (${app.limitSeconds === 0 ? "24/7 Block" : Math.round(app.limitSeconds / 60) + "m/day"})</div>` : ""}
+          ${ruleText ? `<div style="font-size: 11px; color: #fca5a5; font-family: var(--font-mono);">${ruleText}</div>` : ""}
 
           <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border-subtle);">
             ${app.isBlocked || app.policyId
-          ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}')">🔓 Unblock</button>`
-          : `<button class="btn btn-xs btn-danger" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0)">🚫 Block 24/7</button>
-             <button class="btn btn-xs btn-outline" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 1800)">⏱ Cap 30m</button>`
+          ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}')">🔓 Unlock</button>`
+          : `<button class="btn btn-xs btn-danger" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 0)">🚫 Block Forever</button>
+             <button class="btn btn-xs btn-secondary" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 30)">⏱ Timer 30m</button>
+             <button class="btn btn-xs btn-outline" onclick="window.promptPairedDeviceTimer('${devId}', '${safeTarget}', '${safeName}', '${safeType}')">⏱ Custom</button>`
         }
           </div>
         </div>
@@ -1350,18 +1365,30 @@ window.createAppShieldPolicy = async function (appName, minutes) {
   }
 };
 
-window.blockPairedDeviceApp = async function (deviceId, targetValue, appName, targetType = "APP", limitSeconds = 0) {
+window.blockPairedDeviceApp = async function (deviceId, targetValue, appName, targetType = "APP", limitSeconds = 0, durationMinutes = 0) {
   const res = await apiFetch(`/devices/${deviceId}/apps/block`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ targetValue, targetType, appName, limitSeconds })
+    body: JSON.stringify({ targetValue, targetType, appName, limitSeconds, durationMinutes })
   });
   if (res.ok) {
-    showToast(`🛡️ ${limitSeconds === 0 ? "Blocked" : "Capped"} '${appName || targetValue}' on paired device!`, "success");
+    const modeLabel = durationMinutes > 0 ? `Blocked '${appName || targetValue}' for ${durationMinutes}m` : (limitSeconds === 0 ? `Blocked '${appName || targetValue}' indefinitely` : `Capped '${appName || targetValue}'`);
+    showToast(`🛡️ ${modeLabel} (device notified)!`, "success");
     await Promise.all([fetchPairedDeviceApps(deviceId, true), fetchPolicies(), fetchDevices(true)]);
   } else {
-    showToast("Failed blocking app on paired device", "alert");
+    showToast("Failed blocking app/website on paired device", "alert");
   }
+};
+
+window.promptPairedDeviceTimer = async function (deviceId, targetValue, appName, targetType = "APP") {
+  const raw = prompt(`Block '${appName || targetValue}' for how many minutes?`, "30");
+  if (!raw) return;
+  const mins = parseInt(raw.trim(), 10);
+  if (!Number.isFinite(mins) || mins < 1 || mins > 720) {
+    showToast("Enter between 1 and 720 minutes", "alert");
+    return;
+  }
+  await window.blockPairedDeviceApp(deviceId, targetValue, appName, targetType, 0, mins);
 };
 
 window.unblockPairedDeviceApp = async function (deviceId, targetValue, appName) {
@@ -1371,28 +1398,43 @@ window.unblockPairedDeviceApp = async function (deviceId, targetValue, appName) 
     body: JSON.stringify({ targetValue, appName })
   });
   if (res.ok) {
-    showToast(`🔓 Unblocked '${appName || targetValue}' on paired device!`, "success");
+    showToast(`🔓 Unlocked '${appName || targetValue}' (device notified)!`, "success");
     await Promise.all([fetchPairedDeviceApps(deviceId, true), fetchPolicies(), fetchDevices(true)]);
   } else {
-    showToast("Failed unblocking app on paired device", "alert");
+    showToast("Failed unlocking target on paired device", "alert");
   }
 };
 
-window.blockAppByNameInput = async function (minutes) {
+function inferTargetTypeForDevice(rawTarget, device) {
+  const v = (rawTarget || "").trim().toLowerCase();
+  const isExt = device && (device.platform?.includes("EXTENSION") || device.platform === "BROWSER");
+  if (isExt) return "WEBSITE";
+  const looksPkg = v.startsWith("com.") || v.startsWith("org.") || v.startsWith("net.") || v.startsWith("app.");
+  if (!looksPkg && v.includes(".") && !v.includes(" ")) return "WEBSITE";
+  return "APP";
+}
+
+window.blockAppByNameInput = async function (durationMinutes) {
   const input = document.getElementById("block-app-name-input");
   const val = input.value.trim();
   if (!val) {
-    showToast("Enter an application name or package (e.g. YouTube, Instagram, Discord)", "alert");
+    showToast("Enter an app or website (e.g. YouTube, youtube.com, Instagram)", "alert");
     return;
   }
   if (state.selectedAppDeviceId && state.selectedAppDeviceId !== "LOCAL") {
     const dev = (state.devices || []).find(d => d.id === state.selectedAppDeviceId);
-    const tType = dev && (dev.platform?.includes("EXTENSION") || dev.platform === "BROWSER") ? "WEBSITE" : "APP";
-    await window.blockPairedDeviceApp(state.selectedAppDeviceId, val, val, tType, minutes * 60);
+    const tType = inferTargetTypeForDevice(val, dev);
+    await window.blockPairedDeviceApp(state.selectedAppDeviceId, val, val, tType, 0, durationMinutes || 0);
   } else {
-    await window.createAppShieldPolicy(val, minutes);
+    await window.createAppShieldPolicy(val, durationMinutes || 0);
   }
   input.value = "";
+};
+
+window.blockAppByNameTimer = async function () {
+  const minInput = document.getElementById("block-timer-minutes-input");
+  const mins = Math.max(1, Math.min(720, parseInt((minInput?.value || "30"), 10) || 30));
+  await window.blockAppByNameInput(mins);
 };
 
 // ============================================================================

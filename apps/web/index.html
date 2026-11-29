@@ -440,12 +440,14 @@
             </div>
             <div class="quick-app-group" id="paired-device-control-group" style="display: none;"></div>
             <div class="quick-app-group">
-              <span class="form-label">Block Any Application by Name (Auto-Shields on Open):</span>
-              <div style="display: flex; gap: 8px; margin-top: 6px;">
-                <input type="text" id="block-app-name-input" class="form-input"
-                  placeholder="e.g. Discord, Spotify, Steam, Messages">
-                <button class="btn btn-danger btn-sm" onclick="window.blockAppByNameInput(0)">Block 24/7</button>
-                <button class="btn btn-secondary btn-sm" onclick="window.blockAppByNameInput(30)">Cap 30m</button>
+              <span class="form-label">Block Any App or Website (Indefinite or Straight Timer):</span>
+              <div style="display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
+                <input type="text" id="block-app-name-input" class="form-input" style="flex: 2; min-width: 180px;"
+                  placeholder="e.g. YouTube, youtube.com, Instagram, Discord">
+                <button class="btn btn-danger btn-sm" onclick="window.blockAppByNameInput(0)">🚫 Block Forever</button>
+                <input type="number" id="block-timer-minutes-input" class="form-input" value="30" min="1" max="720"
+                  style="width: 74px; text-align: center;" title="Straight block timer in minutes">
+                <button class="btn btn-secondary btn-sm" onclick="window.blockAppByNameTimer()">⏱ Block Timer (m)</button>
               </div>
             </div>
           </div>

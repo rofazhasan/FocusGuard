@@ -152,4 +152,14 @@ class FocusLogicTest {
         assertFalse(FocusLogic.shouldBlock("com.android.dialer", emptySet(), false, own, remoteLocked = true))
         assertFalse(FocusLogic.shouldBlock(own, emptySet(), false, own, remoteLocked = true))
     }
+
+    @Test
+    fun extractsAndMatchesDomainsFromBrowserUrlBar() {
+        assertEquals("youtube.com", FocusLogic.extractDomainFromUrlBar("https://www.youtube.com/watch?v=123"))
+        assertEquals("m.reddit.com", FocusLogic.extractDomainFromUrlBar("m.reddit.com/r/kotlin"))
+        assertNull(FocusLogic.extractDomainFromUrlBar("how to focus better"))
+        assertTrue(FocusLogic.isDomainBlocked("m.youtube.com/shorts", setOf("youtube.com")))
+        assertTrue(FocusLogic.isDomainBlocked("youtube.com", setOf("youtube.com")))
+        assertFalse(FocusLogic.isDomainBlocked("notyoutube.com", setOf("youtube.com")))
+    }
 }

@@ -48,6 +48,39 @@ object FocusLogic {
         "com.netflix.mediaclient"
     )
 
+    val BROWSER_PACKAGES: Set<String> = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.sec.android.app.sbrowser",
+        "org.mozilla.firefox",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.opera.browser",
+        "com.opera.mini.native",
+        "com.duckduckgo.mobile.android"
+    )
+
+    fun extractDomainFromUrlBar(rawText: String?): String? {
+        if (rawText.isNullOrBlank()) return null
+        val trimmed = rawText.trim().lowercase(Locale.US)
+        if (' ' in trimmed) return null
+        val noScheme = trimmed.removePrefix("https://").removePrefix("http://").removePrefix("www.")
+        val host = noScheme.substringBefore("/").substringBefore("?").substringBefore("#").substringBefore(":")
+        if (host.length < 3 || '.' !in host) return null
+        val tld = host.substringAfterLast('.')
+        if (tld.length < 2 || !tld.all { it.isLetter() }) return null
+        return host
+    }
+
+    fun isDomainBlocked(domain: String?, blockedDomains: Set<String>): Boolean {
+        val clean = extractDomainFromUrlBar(domain) ?: return false
+        return blockedDomains.any { b ->
+            val target = b.trim().lowercase(Locale.US).removePrefix("www.")
+            target.isNotEmpty() && (clean == target || clean.endsWith(".$target"))
+        }
+    }
+
     /** Well-known distraction apps offered by the "Common" shortcut. */
     val COMMON_DISTRACTIONS: Set<String> = SOCIAL_APPS + VIDEO_APPS
 

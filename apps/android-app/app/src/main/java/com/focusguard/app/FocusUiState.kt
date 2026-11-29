@@ -33,6 +33,12 @@ class FocusUiState(private val context: Context) {
         private set
     var remoteBlocked by mutableStateOf<Set<String>>(emptySet())
         private set
+    var remoteBlockedWebsites by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var remoteTimedBlocks by mutableStateOf<Map<String, Long>>(emptyMap())
+        private set
+    var serverOnline by mutableStateOf(false)
+        private set
     var schedules by mutableStateOf<List<Schedule>>(emptyList())
         private set
     var backendUrl by mutableStateOf(FocusPrefs.DEFAULT_BACKEND_URL)
@@ -79,6 +85,9 @@ class FocusUiState(private val context: Context) {
         pauseUsed = FocusPrefs.pauseUsed(context)
         blocked = FocusPrefs.blockedApps(context)
         remoteBlocked = FocusPrefs.remoteBlockedApps(context)
+        remoteBlockedWebsites = FocusPrefs.remoteBlockedWebsites(context)
+        remoteTimedBlocks = FocusPrefs.remoteTimedBlocks(context)
+        serverOnline = FocusPrefs.isServerOnline(context)
         schedules = FocusPrefs.schedules(context)
         backendUrl = FocusPrefs.backendUrl(context)
         deviceName = FocusPrefs.deviceName(context)

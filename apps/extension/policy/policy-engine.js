@@ -162,21 +162,24 @@ class ExtensionPolicyEngine {
     // 2. Precedence Phase 1: Check Explicit BLOCK policies (limitSeconds <= 0)
     for (const policy of this.policies) {
       if (!policy.isEnabled || policy.enforcementMode !== 'BLOCK') continue;
+      if (policy.expiresAtMs && policy.expiresAtMs > 0 && Date.now() >= policy.expiresAtMs) continue;
       const limitSeconds = policy.limitSeconds || 0;
       if (limitSeconds > 0) continue; // Time limit evaluated in phase 2
 
       const { isMatched } = checkMatch(policy);
       if (isMatched) {
+        const isTimed = policy.expiresAtMs && policy.expiresAtMs > Date.now();
+        const minsLeft = isTimed ? Math.max(1, Math.ceil((policy.expiresAtMs - Date.now()) / 60000)) : 0;
         return {
           action: 'BLOCK',
-          reason: 'Domain Restricted by Policy',
+          reason: isTimed ? `Timed Block by Server (${minsLeft}m remaining)` : 'Blocked indefinitely by Server (Permission required)',
           policyName: policy.name,
-          limitMinutes: 0,
+          limitMinutes: minsLeft,
           usedMinutes: 0,
-          remainingMinutes: 0,
+          remainingMinutes: minsLeft,
           percentageUsed: 100,
           category: category,
-          nextReset: '12:00 AM'
+          nextReset: isTimed ? `${minsLeft}m timer` : 'Until Server Unlocks'
         };
       }
     }

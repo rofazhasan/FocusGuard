@@ -93,4 +93,47 @@ class BackendSyncTest {
         assertEquals("Exam Hall Focus Policy", cmds[0].reason)
         assertEquals(45, cmds[0].durationMinutes)
     }
+
+    @Test
+    fun parsesTimedAndWebsiteServerPolicies() {
+        val futureMs = System.currentTimeMillis() + 600_000L
+        val pastMs = System.currentTimeMillis() - 60_000L
+        val json = """
+            {
+              "policyVersion": 9,
+              "policies": [
+                {
+                  "name": "Timed Web Block",
+                  "isEnabled": true,
+                  "enforcementMode": "BLOCK",
+                  "expiresAtMs": $futureMs,
+                  "targets": [
+                    {"targetType": "WEBSITE", "targetValue": "reddit.com"}
+                  ]
+                },
+                {
+                  "name": "Indefinite Web Block",
+                  "isEnabled": true,
+                  "enforcementMode": "BLOCK",
+                  "targets": [
+                    {"targetType": "WEBSITE", "targetValue": "instagram.com"}
+                  ]
+                },
+                {
+                  "name": "Expired Timer",
+                  "isEnabled": true,
+                  "enforcementMode": "BLOCK",
+                  "expiresAtMs": $pastMs,
+                  "targets": [
+                    {"targetType": "WEBSITE", "targetValue": "wikipedia.org"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = BackendMapper.parseSyncedPolicies(json)
+        assertTrue("web:reddit.com" in parsed.timedBlocks)
+        assertTrue("instagram.com" in parsed.blockedWebsites)
+        assertTrue("wikipedia.org" !in parsed.blockedWebsites)
+    }
 }

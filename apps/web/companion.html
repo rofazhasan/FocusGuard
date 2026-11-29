@@ -239,14 +239,20 @@
 
     async function applyCommand(cmdType, payload, commandId) {
       if (cmdType === "LOCKDOWN_DEVICE" || cmdType === "LOCK_DEVICE" || cmdType === "STOP_APP") {
+        state.serverOnline = true;
+        if (state.offlineTimer) { clearInterval(state.offlineTimer); state.offlineTimer = null; }
         document.getElementById("lockdown-reason").textContent = payload.reason || payload.message || "Remote controller initiated lockdown.";
         document.getElementById("lockdown-overlay").style.display = "flex";
-        document.getElementById("paired-prot-state").textContent = "LOCKED";
+        document.getElementById("paired-prot-state").textContent = payload.expiresAtMs ? "TIMED BLOCK" : "LOCKED";
         document.getElementById("paired-prot-state").style.color = "#f87171";
+        notifyCompanion("FocusGuard Server Block", payload.reason || payload.message || "Blocked by Server");
       } else if (cmdType === "UNLOCK_DEVICE" || cmdType === "LIFT_LOCKDOWN" || cmdType === "RESUME_APP") {
+        if (state.offlineTimer) { clearInterval(state.offlineTimer); state.offlineTimer = null; }
+        state.offlineUnlocked = false;
         document.getElementById("lockdown-overlay").style.display = "none";
         document.getElementById("paired-prot-state").textContent = "PROTECTED";
         document.getElementById("paired-prot-state").style.color = "var(--accent-emerald)";
+        notifyCompanion("FocusGuard Server Unlock", payload.message || payload.reason || "Unlocked by Server");
       } else if (cmdType === "REMOTE_FOCUS_START" || cmdType === "START_FOCUS") {
         const mins = payload.durationMinutes || 30;
         document.getElementById("nudge-text").textContent = `Remote ${mins}m Focus Session started by controller!`;
@@ -292,14 +298,63 @@
       }).catch(() => null);
       if (res && res.ok) {
         const d = await res.json();
+        state.serverOnline = true;
+        if (state.offlineUnlocked) {
+          state.offlineUnlocked = false;
+          document.getElementById("lockdown-overlay").style.display = "flex";
+          document.getElementById("ext-feedback").textContent = "Back online — send unlock request to Server for permission.";
+        }
+        document.getElementById("sync-badge").className = "kpi-badge badge-green";
+        document.getElementById("sync-badge").textContent = "LIVE SYNC";
         document.getElementById("paired-policy-ver").textContent = `v${d.latestPolicyVersion || 1}`;
+      } else {
+        state.serverOnline = false;
+        document.getElementById("sync-badge").className = "kpi-badge";
+        document.getElementById("sync-badge").textContent = "OFFLINE • RETRYING";
       }
+    }
+
+    function notifyCompanion(title, body) {
+      if ("Notification" in window && Notification.permission === "granted") {
+        try { new Notification(title, { body }); } catch (_) {}
+      }
+    }
+
+    function startOfflineCountdown(fb) {
+      if (state.offlineTimer) return;
+      let leftSec = 15 * 60;
+      fb.textContent = `Offline: Wait straight timer ${Math.floor(leftSec / 60)}m 00s (re-locks on reconnect)`;
+      state.offlineTimer = setInterval(() => {
+        leftSec--;
+        if (state.serverOnline) {
+          clearInterval(state.offlineTimer);
+          state.offlineTimer = null;
+          fb.textContent = "Back online — send unlock request to Server!";
+          return;
+        }
+        if (leftSec <= 0) {
+          clearInterval(state.offlineTimer);
+          state.offlineTimer = null;
+          state.offlineUnlocked = true;
+          document.getElementById("lockdown-overlay").style.display = "none";
+          fb.textContent = "Offline wait timer finished until server reconnects.";
+          return;
+        }
+        const m = String(Math.floor(leftSec / 60)).padStart(2, "0");
+        const s = String(leftSec % 60).padStart(2, "0");
+        fb.textContent = `Offline Timer: ${m}:${s} remaining`;
+      }, 1000);
     }
 
     async function requestExtraTime() {
       const targetValue = document.getElementById("input-active-target").value.trim() || "youtube.com";
       const fb = document.getElementById("ext-feedback");
-      fb.textContent = "Sending +15m request to controller...";
+      if (!navigator.onLine) {
+        state.serverOnline = false;
+        startOfflineCountdown(fb);
+        return;
+      }
+      fb.textContent = "Sending unlock permission request to Server...";
       try {
         const res = await fetch(`${API_BASE}/requests/extension`, {
           method: "POST",
@@ -309,14 +364,27 @@
             deviceName: state.deviceName,
             targetValue,
             requestedMinutes: 15,
-            reason: "Need +15 minutes for lecture / study review"
+            reason: "Requesting Server unlock permission (+15m)"
           })
         });
-        fb.textContent = res.ok ? "Request sent! Waiting for controller approval..." : "Could not send request.";
+        if (res.ok) {
+          fb.textContent = "Request sent! Waiting for Server approval...";
+        } else {
+          fb.textContent = "Could not send request.";
+        }
       } catch (_) {
-        fb.textContent = "Network error sending request.";
+        state.serverOnline = false;
+        startOfflineCountdown(fb);
       }
     }
+
+    window.addEventListener("online", () => {
+      if (state.deviceToken) {
+        connectWS();
+        sendHeartbeat();
+        pollCommands();
+      }
+    });
 
     function resetPairing() {
       localStorage.removeItem("fg_comp_device_id");

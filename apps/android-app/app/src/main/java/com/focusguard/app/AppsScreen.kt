@@ -69,9 +69,11 @@ fun AppsScreen(state: FocusUiState, now: State<Long>, apps: List<AppEntry>?) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            val totalSelected = (state.blocked + state.remoteBlocked).size
-            val subtitle = if (state.remoteBlocked.isNotEmpty()) {
-                "$totalSelected selected (${state.remoteBlocked.size} synced from fleet policy)"
+            val nowMs = now.value
+            val allRemoteApps = state.remoteBlocked + state.remoteTimedBlocks.keys.filter { !it.startsWith("web:") }
+            val totalSelected = (state.blocked + allRemoteApps).size
+            val subtitle = if (allRemoteApps.isNotEmpty() || state.remoteBlockedWebsites.isNotEmpty()) {
+                "$totalSelected apps (${allRemoteApps.size} locked by Server) • ${state.remoteBlockedWebsites.size} blocked sites"
             } else {
                 "$totalSelected selected"
             }
@@ -135,13 +137,27 @@ fun AppsScreen(state: FocusUiState, now: State<Long>, apps: List<AppEntry>?) {
             }
 
             else -> items(visibleApps, key = { it.pkg }) { app ->
-                val isRemote = app.pkg in state.remoteBlocked
+                val expMs = state.remoteTimedBlocks[app.pkg] ?: 0L
+                val isTimed = expMs > now.value
+                val isRemote = app.pkg in state.remoteBlocked || isTimed
                 val checked = isRemote || app.pkg in state.blocked
+                val remoteTag = when {
+                    isTimed -> {
+                        val rem = FocusLogic.formatClock((expMs - now.value).coerceAtLeast(0L))
+                        "Blocked by Server Timer • $rem left"
+                    }
+                    isRemote -> if (state.serverOnline) {
+                        "Locked indefinitely by Server (permission required)"
+                    } else {
+                        "Locked by Server (Offline: straight wait timer applies)"
+                    }
+                    else -> null
+                }
                 AppRow(
                     app = app,
                     checked = checked,
                     canChange = !isRemote && !(checked && locked),
-                    isFleetManaged = isRemote,
+                    remoteLabel = remoteTag,
                     onChange = { wantBlocked ->
                         state.updateBlocked(
                             if (wantBlocked) state.blocked + app.pkg else state.blocked - app.pkg
@@ -158,7 +174,7 @@ private fun AppRow(
     app: AppEntry,
     checked: Boolean,
     canChange: Boolean,
-    isFleetManaged: Boolean = false,
+    remoteLabel: String? = null,
     onChange: (Boolean) -> Unit
 ) {
     Row(
@@ -186,9 +202,9 @@ private fun AppRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (isFleetManaged) {
+            if (remoteLabel != null) {
                 Text(
-                    text = "Synced by fleet policy",
+                    text = remoteLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )

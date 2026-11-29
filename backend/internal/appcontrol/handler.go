@@ -679,6 +679,19 @@ func (h *Handler) DecideExtensionRequest(w http.ResponseWriter, r *http.Request)
 		if status == "APPROVED" && granted > 0 {
 			if targetValue != "" {
 				cleanTarget := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(targetValue)), "www.")
+				// Remove any device-scoped block policies matching this requested app/website so unlock takes effect immediately
+				if deviceID != "" {
+					_, _ = h.db.ExecContext(r.Context(), `
+						UPDATE policies
+						SET is_enabled = 0, version = version + 1, updated_at = CURRENT_TIMESTAMP
+						WHERE user_id = $1 AND is_enabled = 1
+						  AND id IN (SELECT policy_id FROM policy_assignments WHERE device_id = $2)
+						  AND (
+							id IN (SELECT policy_id FROM policy_targets WHERE LOWER(REPLACE(target_value, 'www.', '')) = $3)
+							OR LOWER(name) LIKE '%' || $3 || '%'
+						  )
+					`, claims.UserID.String(), deviceID, cleanTarget)
+				}
 				_, _ = h.db.ExecContext(r.Context(), `
 					UPDATE policies
 					SET limit_seconds = CASE WHEN limit_seconds = 0 THEN $1 ELSE limit_seconds + $1 END,
@@ -691,17 +704,26 @@ func (h *Handler) DecideExtensionRequest(w http.ResponseWriter, r *http.Request)
 			}
 			if deviceID != "" {
 				now := time.Now().UTC()
+				unlockMsg := fmt.Sprintf("Unlocked by Server (+%dm): %s", granted, targetValue)
 				cmdPayload, _ := json.Marshal(map[string]interface{}{
-					"reason":         fmt.Sprintf("Time extension approved (+%dm)", granted),
+					"reason":         unlockMsg,
+					"message":        unlockMsg,
 					"grantedMinutes": granted,
+					"target":         targetValue,
 					"targetValue":    targetValue,
 				})
 				_, _ = h.db.ExecContext(r.Context(), `
 					INSERT INTO remote_commands (id, device_id, issued_by, command_type, payload, issued_at, expires_at, status)
 					VALUES ($1, $2, $3, 'UNLOCK_DEVICE', $4, $5, $6, 'DISPATCHED')
 				`, uuid.New().String(), deviceID, claims.UserID.String(), string(cmdPayload), now, now.Add(time.Duration(granted)*time.Minute))
+				if targetValue != "" {
+					_, _ = h.db.ExecContext(r.Context(), `
+						INSERT INTO remote_commands (id, device_id, issued_by, command_type, payload, issued_at, expires_at, status)
+						VALUES ($1, $2, $3, 'RESUME_APP', $4, $5, $6, 'DISPATCHED')
+					`, uuid.New().String(), deviceID, claims.UserID.String(), string(cmdPayload), now, now.Add(time.Duration(granted)*time.Minute))
+				}
 				_, _ = h.db.ExecContext(r.Context(), `
-					UPDATE devices SET protection_state = 'PROTECTED' WHERE id = $1 AND user_id = $2
+					UPDATE devices SET protection_state = 'PROTECTED', policy_version = policy_version + 1 WHERE id = $1 AND user_id = $2
 				`, deviceID, claims.UserID.String())
 			}
 		}

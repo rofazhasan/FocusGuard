@@ -56,6 +56,12 @@ object FocusPrefs {
     private const val KEY_REMOTE_LOCKED = "remoteLocked"
     private const val KEY_REMOTE_LOCK_REASON = "remoteLockReason"
     private const val KEY_REMOTE_BLOCKED_APPS = "remoteBlockedApps"
+    private const val KEY_REMOTE_BLOCKED_WEBSITES = "remoteBlockedWebsites"
+    private const val KEY_REMOTE_TIMED_BLOCKS = "remoteTimedBlocks" // {pkgOrDomain: expiresAtMs}
+    private const val KEY_SERVER_ONLINE = "serverOnline"
+    private const val KEY_OFFLINE_TIMER_TARGET = "offlineTimerTarget"
+    private const val KEY_OFFLINE_TIMER_ENDS_AT = "offlineTimerEndsAt"
+    private const val KEY_OFFLINE_GRANTED_TARGETS = "offlineGrantedTargets"
     private const val KEY_LAST_SYNC_AT = "lastSyncAt"
     private const val KEY_SYNC_SEQUENCE = "syncSequence"
     private const val KEY_LAST_FG_PKG = "lastForegroundPackage"
@@ -86,8 +92,144 @@ object FocusPrefs {
         prefs(context).edit().putStringSet(KEY_REMOTE_BLOCKED_APPS, apps.toSet()).apply()
     }
 
+    fun remoteBlockedWebsites(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_REMOTE_BLOCKED_WEBSITES, emptySet())?.toSet() ?: emptySet()
+
+    fun setRemoteBlockedWebsites(context: Context, domains: Set<String>) {
+        prefs(context).edit().putStringSet(
+            KEY_REMOTE_BLOCKED_WEBSITES,
+            domains.map { it.trim().lowercase(Locale.US).removePrefix("www.") }.filter { it.isNotBlank() }.toSet()
+        ).apply()
+    }
+
+    const val OFFLINE_WAIT_TIMER_MS = 15 * 60_000L
+
+    fun isServerOnline(context: Context): Boolean = prefs(context).getBoolean(KEY_SERVER_ONLINE, false)
+
+    fun setServerOnline(context: Context, online: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SERVER_ONLINE, online).apply()
+    }
+
+    @Synchronized
+    fun remoteTimedBlocks(context: Context, now: Long = System.currentTimeMillis()): Map<String, Long> {
+        val obj = readJson(context, KEY_REMOTE_TIMED_BLOCKS)
+        val out = mutableMapOf<String, Long>()
+        var pruned = false
+        for (k in obj.keys().asSequence().toList()) {
+            val exp = obj.optLong(k, 0L)
+            if (exp > now) out[k] = exp else pruned = true
+        }
+        if (pruned) {
+            setRemoteTimedBlocks(context, out)
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setRemoteTimedBlocks(context: Context, map: Map<String, Long>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> if (v > 0L) obj.put(k, v) }
+        prefs(context).edit().putString(KEY_REMOTE_TIMED_BLOCKS, obj.toString()).apply()
+    }
+
+    fun serverTimedExpiry(context: Context, target: String, now: Long = System.currentTimeMillis()): Long {
+        val norm = target.trim().lowercase(Locale.US).removePrefix("www.")
+        val map = remoteTimedBlocks(context, now)
+        map[target]?.let { return it }
+        map[norm]?.let { return it }
+        for ((k, exp) in map) {
+            if (norm == k.removePrefix("www.") || norm.endsWith(".${k.removePrefix("www.")}")) return exp
+        }
+        return 0L
+    }
+
+    fun offlineGrantedTargets(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_OFFLINE_GRANTED_TARGETS, emptySet())?.toSet() ?: emptySet()
+
+    fun isOfflineGranted(context: Context, target: String): Boolean {
+        if (isServerOnline(context)) return false
+        val norm = target.trim().lowercase(Locale.US).removePrefix("www.")
+        val granted = offlineGrantedTargets(context)
+        return target in granted || norm in granted
+    }
+
+    fun offlineTimerTarget(context: Context): String = prefs(context).getString(KEY_OFFLINE_TIMER_TARGET, "") ?: ""
+
+    fun offlineTimerEndsAt(context: Context): Long = prefs(context).getLong(KEY_OFFLINE_TIMER_ENDS_AT, 0L)
+
+    @Synchronized
+    fun startOfflineTimer(context: Context, target: String, now: Long = System.currentTimeMillis()): Long {
+        if (isServerOnline(context)) return 0L
+        val existingTarget = offlineTimerTarget(context)
+        val existingEnd = offlineTimerEndsAt(context)
+        if (existingTarget == target && existingEnd > now) return existingEnd
+        val end = now + OFFLINE_WAIT_TIMER_MS
+        prefs(context).edit()
+            .putString(KEY_OFFLINE_TIMER_TARGET, target)
+            .putLong(KEY_OFFLINE_TIMER_ENDS_AT, end)
+            .apply()
+        return end
+    }
+
+    @Synchronized
+    fun settleOfflineTimer(context: Context, now: Long = System.currentTimeMillis()): String? {
+        val target = offlineTimerTarget(context)
+        val end = offlineTimerEndsAt(context)
+        if (target.isBlank() || end <= 0L) return null
+        if (isServerOnline(context)) {
+            clearOfflineAccessOnReconnect(context)
+            return null
+        }
+        if (now < end) return null
+        val updated = offlineGrantedTargets(context) + target + target.trim().lowercase(Locale.US).removePrefix("www.")
+        prefs(context).edit()
+            .putStringSet(KEY_OFFLINE_GRANTED_TARGETS, updated)
+            .remove(KEY_OFFLINE_TIMER_TARGET)
+            .remove(KEY_OFFLINE_TIMER_ENDS_AT)
+            .apply()
+        return target
+    }
+
+    @Synchronized
+    fun clearOfflineAccessOnReconnect(context: Context): Boolean {
+        val hadAny = offlineTimerTarget(context).isNotBlank() ||
+            offlineTimerEndsAt(context) > 0L ||
+            offlineGrantedTargets(context).isNotEmpty()
+        if (!hadAny) return false
+        prefs(context).edit()
+            .remove(KEY_OFFLINE_TIMER_TARGET)
+            .remove(KEY_OFFLINE_TIMER_ENDS_AT)
+            .remove(KEY_OFFLINE_GRANTED_TARGETS)
+            .apply()
+        return true
+    }
+
+    fun removeOfflineGrant(context: Context, target: String) {
+        val norm = target.trim().lowercase(Locale.US).removePrefix("www.")
+        val updated = offlineGrantedTargets(context) - target - norm
+        prefs(context).edit().putStringSet(KEY_OFFLINE_GRANTED_TARGETS, updated).apply()
+    }
+
+    fun effectiveRemoteBlockedApps(context: Context, now: Long = System.currentTimeMillis()): Set<String> {
+        val timedApps = remoteTimedBlocks(context, now).keys.filter { '.' in it && !it.startsWith("web:") }.toSet()
+        val combined = remoteBlockedApps(context) + timedApps
+        return if (isServerOnline(context)) combined else combined.filterNot { isOfflineGranted(context, it) }.toSet()
+    }
+
+    fun effectiveRemoteBlockedWebsites(context: Context, now: Long = System.currentTimeMillis()): Set<String> {
+        val timedWebs = remoteTimedBlocks(context, now).keys
+            .filter { it.startsWith("web:") || ('.' in it && !it.startsWith("com.") && !it.startsWith("org.") && !it.startsWith("net.") && !it.startsWith("app.") && !it.startsWith("io.github.")) }
+            .map { it.removePrefix("web:").trim().lowercase(Locale.US).removePrefix("www.") }
+            .toSet()
+        val combined = remoteBlockedWebsites(context) + timedWebs
+        return if (isServerOnline(context)) combined else combined.filterNot { isOfflineGranted(context, it) }.toSet()
+    }
+
+    fun hasAnyRemoteEnforcement(context: Context, now: Long = System.currentTimeMillis()): Boolean =
+        isRemoteLocked(context) || effectiveRemoteBlockedApps(context, now).isNotEmpty() || effectiveRemoteBlockedWebsites(context, now).isNotEmpty()
+
     fun effectiveBlockedApps(context: Context): Set<String> =
-        blockedApps(context) + remoteBlockedApps(context)
+        blockedApps(context) + effectiveRemoteBlockedApps(context)
 
     // ---- always-on switch -----------------------------------------------------------------
 
@@ -122,7 +264,9 @@ object FocusPrefs {
      */
     fun emergencyUnlock(context: Context) {
         endSession(context)
-        setAlwaysOn(context, false)
+        if (!hasAnyRemoteEnforcement(context)) {
+            setAlwaysOn(context, false)
+        }
     }
 
     /** Ends only the timed session (no credit is given for it). */
@@ -241,7 +385,13 @@ object FocusPrefs {
             .remove(KEY_PENDING_SESSION_ID)
             .putBoolean(KEY_REMOTE_LOCKED, false)
             .putString(KEY_REMOTE_LOCK_REASON, "")
+            .putBoolean(KEY_SERVER_ONLINE, false)
             .putStringSet(KEY_REMOTE_BLOCKED_APPS, emptySet())
+            .putStringSet(KEY_REMOTE_BLOCKED_WEBSITES, emptySet())
+            .remove(KEY_REMOTE_TIMED_BLOCKS)
+            .remove(KEY_OFFLINE_TIMER_TARGET)
+            .remove(KEY_OFFLINE_TIMER_ENDS_AT)
+            .remove(KEY_OFFLINE_GRANTED_TARGETS)
             .apply()
     }
 
