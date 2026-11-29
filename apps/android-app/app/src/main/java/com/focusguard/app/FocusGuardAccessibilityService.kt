@@ -219,15 +219,45 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             return
         }
 
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(14), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(22, 26, 36))
+                setStroke(dp(1), Color.argb(120, 6, 182, 212))
+                cornerRadius = dp(999).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(20) }
+
+            val logo = ImageView(this@FocusGuardAccessibilityService).apply {
+                setImageResource(R.drawable.focusguard_logo)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val brandText = TextView(this@FocusGuardAccessibilityService).apply {
+                text = "FOCUSGUARD SHIELD"
+                textSize = 11f
+                letterSpacing = 0.16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.rgb(56, 189, 248))
+            }
+            addView(logo)
+            addView(brandText)
+        }
         val icon = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply { bottomMargin = dp(20) }
+            layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply { bottomMargin = dp(16) }
         }
         val title = TextView(this).apply {
             text = "STAY FOCUSED"
             textSize = 13f
             letterSpacing = 0.2f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(165, 180, 252))
+            setTextColor(Color.rgb(16, 185, 129))
             gravity = Gravity.CENTER
         }
         val message = TextView(this).apply {
@@ -245,7 +275,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         val countdown = TextView(this).apply {
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(94, 234, 212))
+            setTextColor(Color.rgb(56, 189, 248))
             gravity = Gravity.CENTER
             setPadding(0, dp(16), 0, dp(20))
         }
@@ -261,8 +291,9 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             text = "Go home"
             isAllCaps = false
             textSize = 16f
-            setTextColor(Color.WHITE)
-            background = rounded(Color.rgb(99, 102, 241), 28)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(4, 36, 48))
+            background = rounded(Color.rgb(6, 182, 212), 28)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
             ).apply { bottomMargin = dp(8) }
@@ -275,8 +306,12 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             text = "Ask Controller (+15m)"
             isAllCaps = false
             textSize = 15f
-            setTextColor(Color.rgb(224, 231, 255))
-            background = rounded(Color.rgb(49, 46, 129), 28)
+            setTextColor(Color.rgb(209, 250, 229))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(11, 59, 46))
+                setStroke(dp(1), Color.rgb(16, 185, 129))
+                cornerRadius = dp(28).toFloat()
+            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
             ).apply { bottomMargin = dp(8) }
@@ -322,9 +357,10 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             setPadding(dp(32), dp(32), dp(32), dp(32))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(15, 23, 42), Color.rgb(30, 27, 75))
+                intArrayOf(Color.rgb(9, 10, 15), Color.rgb(15, 23, 42))
             )
             isClickable = true // swallow touches so the app underneath cannot be used
+            addView(brandRow)
             addView(icon)
             addView(title)
             addView(message)

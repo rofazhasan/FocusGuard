@@ -223,8 +223,8 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
                   className="rounded-2xl border border-white/15 bg-slate-950/65 p-3 text-left backdrop-blur-md transition hover:border-blue-400/50"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1 text-xs font-bold">
-                      <Shield className="h-3.5 w-3.5 text-blue-400" /> FocusGuard
+                    <span className="flex items-center gap-1.5 text-xs font-bold">
+                      <img src="/focusguard-logo.png" alt="FocusGuard" className="h-4 w-4 rounded" /> FocusGuard
                     </span>
                     <span className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${a.paired ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
                       {a.paired ? 'Protected' : 'Unpaired'}
@@ -250,9 +250,17 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
                     ] as [AndroidScreen, string, React.FC<{ className?: string }>, string][]
                   ).map(([scr, label, Icon, grad]) => (
                     <button key={scr} onClick={() => onSelectScreen(scr)} className="group flex flex-col items-center gap-1">
-                      <div className={`flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${grad} text-white shadow-lg transition group-hover:scale-110`}>
-                        <Icon className="h-5 w-5" />
-                      </div>
+                      {scr === 'focusguard' ? (
+                        <img
+                          src="/focusguard-logo.png"
+                          alt="FocusGuard"
+                          className="h-12 w-12 rounded-2xl shadow-lg transition group-hover:scale-110"
+                        />
+                      ) : (
+                        <div className={`flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${grad} text-white shadow-lg transition group-hover:scale-110`}>
+                          <Icon className="h-5 w-5" />
+                        </div>
+                      )}
                       <span className="text-[10.5px] font-semibold text-slate-100">{label}</span>
                     </button>
                   ))}
@@ -439,24 +447,27 @@ export const AndroidPhone: React.FC<AndroidPhoneProps> = ({
             )}
 
             {a.screen === 'focusguard' && (
-              <div className="flex flex-1 flex-col bg-[#0b1020]">
+              <div className="flex flex-1 flex-col bg-[#090a0f]">
                 <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
                   {/* Top App Header + Quick VPN DNS Toggle Pill */}
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-extrabold tracking-tight text-white">FocusGuard</div>
-                      <div className="text-[9.5px] text-slate-400">
-                        {a.fgTab === 'apps'
-                          ? `${a.blockedApps.length} blocked (${S.policies.filter((p) => p.enabled).length} fleet synced)`
-                          : a.fgTab === 'schedule'
-                            ? 'Block apps automatically, every week.'
-                            : a.fgTab === 'stats'
-                              ? 'See how your focus is going.'
-                              : a.fgTab === 'device'
-                                ? 'Fleet sync & anti-tamper guards.'
-                                : a.fgTab === 'vpn'
-                                  ? 'VpnService 10.1.1.1/32 DNS Sinkhole'
-                                  : 'Block distracting apps while you work.'}
+                    <div className="flex items-center gap-2">
+                      <img src="/focusguard-logo.png" alt="FocusGuard" className="h-7 w-7 rounded-lg border border-cyan-500/40" />
+                      <div>
+                        <div className="text-sm font-extrabold tracking-tight text-white">FOCUSGUARD</div>
+                        <div className="text-[9.5px] text-slate-400">
+                          {a.fgTab === 'apps'
+                            ? `${a.blockedApps.length} blocked (${S.policies.filter((p) => p.enabled).length} fleet synced)`
+                            : a.fgTab === 'schedule'
+                              ? 'Block apps automatically, every week.'
+                              : a.fgTab === 'stats'
+                                ? 'See how your focus is going.'
+                                : a.fgTab === 'device'
+                                  ? 'Fleet sync & anti-tamper guards.'
+                                  : a.fgTab === 'vpn'
+                                    ? 'VpnService 10.1.1.1/32 DNS Sinkhole'
+                                    : 'Block distracting apps while you work.'}
+                        </div>
                       </div>
                     </div>
                     <button

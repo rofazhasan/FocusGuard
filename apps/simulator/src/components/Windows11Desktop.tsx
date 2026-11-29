@@ -223,7 +223,7 @@ export const Windows11Desktop: React.FC<Windows11DesktopProps> = ({
                     >
                       <div className="mb-2 flex items-center justify-between">
                         <span className="flex items-center gap-1.5 text-xs font-bold">
-                          <Shield className="h-3.5 w-3.5 text-blue-400" /> FocusGuard MV3
+                          <img src="/focusguard-logo.png" alt="FocusGuard" className="h-4 w-4 rounded" /> FocusGuard MV3
                         </span>
                         <button onClick={onToggleExtPopup} className="text-slate-400 hover:text-white">
                           <X className="h-3.5 w-3.5" />
@@ -446,7 +446,11 @@ Policy Ver:  v${w.ver} · Offline FIFO Queue: ${w.queue.length}`}
               className={`relative flex h-8 w-9 items-center justify-center rounded-lg transition hover:bg-white/10 ${w.app === k ? 'bg-white/15' : ''
                 } ${k === 'discord' && w.killed['discord.exe'] ? 'opacity-30' : ''}`}
             >
-              <Icon className={`h-4 w-4 ${clr}`} />
+              {k === 'agent' ? (
+                <img src="/focusguard-logo.png" alt="FocusGuard Agent" className="h-5 w-5 rounded" />
+              ) : (
+                <Icon className={`h-4 w-4 ${clr}`} />
+              )}
               {w.app === k && <span className="absolute bottom-0.5 h-0.5 w-3.5 rounded-full bg-sky-400" />}
             </button>
           ))}

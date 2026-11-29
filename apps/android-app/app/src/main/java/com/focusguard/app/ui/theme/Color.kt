@@ -2,17 +2,27 @@ package com.focusguard.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand palette: indigo (focus) with a teal accent (progress).
-val Indigo40 = Color(0xFF4F46E5)
-val Indigo80 = Color(0xFFA5B4FC)
-val IndigoContainerLight = Color(0xFFE0E7FF)
-val IndigoContainerDark = Color(0xFF312E81)
-val Teal40 = Color(0xFF0F766E)
-val Teal80 = Color(0xFF5EEAD4)
-val TealContainerLight = Color(0xFFCCFBF1)
-val TealContainerDark = Color(0xFF134E4A)
+// FocusGuard Enterprise Design System — Obsidian / Cyber Cyan / Electric Emerald
+val ObsidianCore = Color(0xFF090A0F)
+val ObsidianSurface = Color(0xFF0F1219)
+val ObsidianCard = Color(0xFF161A24)
+val ObsidianCardElevated = Color(0xFF1E2330)
+val ObsidianOutline = Color(0xFF283144)
 
-val SurfaceLight = Color(0xFFF8FAFC)
-val SurfaceDark = Color(0xFF0F172A)
+val CyanPrimary = Color(0xFF06B6D4)
+val CyanBright = Color(0xFF38BDF8)
+val CyanContainerDark = Color(0xFF0E3A4C)
+val CyanContainerLight = Color(0xFFCFFAFE)
+val CyanDeepText = Color(0xFF083344)
+
+val EmeraldAccent = Color(0xFF10B981)
+val EmeraldBright = Color(0xFF34D399)
+val EmeraldContainerDark = Color(0xFF0B3B2E)
+val EmeraldContainerLight = Color(0xFFD1FAE5)
+val EmeraldDeepText = Color(0xFF022C22)
+
+val AlertRedDark = Color(0xFF7F1D1D)
+val AlertRedText = Color(0xFFFEE2E2)
+
+val SurfaceLight = Color(0xFFF1F5F9)
 val CardLight = Color(0xFFFFFFFF)
-val CardDark = Color(0xFF1E293B)

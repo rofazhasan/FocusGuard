@@ -1,7 +1,6 @@
 package com.focusguard.app.ui.theme
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -12,30 +11,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Indigo80,
-    onPrimary = Color(0xFF1E1B4B),
-    primaryContainer = IndigoContainerDark,
-    onPrimaryContainer = IndigoContainerLight,
-    secondary = Teal80,
-    onSecondary = Color(0xFF042F2E),
-    secondaryContainer = TealContainerDark,
-    onSecondaryContainer = TealContainerLight,
-    background = SurfaceDark,
-    surface = SurfaceDark,
-    surfaceVariant = CardDark,
-    surfaceContainer = CardDark,
-    surfaceContainerHigh = CardDark
+    primary = CyanPrimary,
+    onPrimary = Color(0xFF042430),
+    primaryContainer = CyanContainerDark,
+    onPrimaryContainer = CyanContainerLight,
+    secondary = EmeraldAccent,
+    onSecondary = Color(0xFF022C22),
+    secondaryContainer = EmeraldContainerDark,
+    onSecondaryContainer = EmeraldContainerLight,
+    tertiary = CyanBright,
+    background = ObsidianCore,
+    onBackground = Color(0xFFF8FAFC),
+    surface = ObsidianSurface,
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = ObsidianCard,
+    onSurfaceVariant = Color(0xFF94A3B8),
+    surfaceContainer = ObsidianCard,
+    surfaceContainerHigh = ObsidianCardElevated,
+    outline = ObsidianOutline,
+    errorContainer = AlertRedDark,
+    onErrorContainer = AlertRedText
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Indigo40,
+    primary = Color(0xFF0891B2),
     onPrimary = Color.White,
-    primaryContainer = IndigoContainerLight,
-    onPrimaryContainer = Color(0xFF1E1B4B),
-    secondary = Teal40,
+    primaryContainer = CyanContainerLight,
+    onPrimaryContainer = CyanDeepText,
+    secondary = Color(0xFF059669),
     onSecondary = Color.White,
-    secondaryContainer = TealContainerLight,
-    onSecondaryContainer = Color(0xFF042F2E),
+    secondaryContainer = EmeraldContainerLight,
+    onSecondaryContainer = EmeraldDeepText,
     background = SurfaceLight,
     surface = SurfaceLight,
     surfaceContainer = CardLight,
@@ -44,8 +50,7 @@ private val LightColorScheme = lightColorScheme(
 
 @Composable
 fun FocusGuardTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Off by default so the app keeps its own look; flip to true to follow the wallpaper (Android 12+).
+    darkTheme: Boolean = true,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {

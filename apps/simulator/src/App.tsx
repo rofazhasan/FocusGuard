@@ -340,9 +340,11 @@ export default function App() {
       {/* SLIM APPLE-STYLE GLASSMORPHIC TOP DOCK */}
       <header className="sticky top-0 z-40 flex flex-wrap items-center gap-2.5 border-b border-slate-800/80 bg-[#070b14]/88 px-3.5 py-2 backdrop-blur-xl">
         <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-violet-600 font-mono text-xs font-extrabold shadow-[0_0_16px_rgba(99,102,241,0.5)]">
-            FG
-          </div>
+          <img
+            src="/focusguard-logo.png"
+            alt="FocusGuard Shield"
+            className="h-8 w-8 rounded-lg shadow-[0_0_16px_rgba(6,182,212,0.45)]"
+          />
           <div className="leading-tight">
             <div className="text-xs font-extrabold tracking-tight sm:text-sm">
               FocusGuard <span className="font-semibold text-sky-400">3D Studio</span>

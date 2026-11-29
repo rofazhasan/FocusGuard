@@ -606,17 +606,23 @@ Rotations: #${S.authDemo.rotations} (previous token atomically revoked)`}
               ['Terminal', Terminal, 'from-slate-700 to-slate-900'],
             ] as const
           ).map(([app, Icon, grad]) => (
-            <button
-              key={app}
-              onClick={() => onSelectApp(app)}
-              title={app}
-              className={`relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ${grad} text-white shadow-lg transition hover:-translate-y-1 hover:scale-110 ${
-                S.mac.closedApps[app] ? 'opacity-35 grayscale' : ''
-              }`}
-            >
-              <Icon className="h-4.5 w-4.5" />
-              {S.mac.app === app && <span className="absolute -bottom-1 h-1 w-1 rounded-full bg-white" />}
-            </button>
+              <button
+                key={app}
+                onClick={() => onSelectApp(app)}
+                title={app}
+                className={`relative flex h-9 w-9 items-center justify-center rounded-xl ${
+                  app === 'FocusGuard' ? 'overflow-hidden shadow-lg' : `bg-gradient-to-br ${grad} text-white shadow-lg`
+                } transition hover:-translate-y-1 hover:scale-110 ${
+                  S.mac.closedApps[app] ? 'opacity-35 grayscale' : ''
+                }`}
+              >
+                {app === 'FocusGuard' ? (
+                  <img src="/focusguard-logo.png" alt="FocusGuard" className="h-9 w-9 rounded-xl" />
+                ) : (
+                  <Icon className="h-4.5 w-4.5" />
+                )}
+                {S.mac.app === app && <span className="absolute -bottom-1 h-1 w-1 rounded-full bg-white" />}
+              </button>
           ))}
         </div>
       </div>
