@@ -194,7 +194,11 @@ fun FocusScreen(state: FocusUiState, now: State<Long>) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            val netLabel = if (state.serverOnline) "🟢 Connected" else "🟡 Offline (Auto-Reconnecting)"
+                            val netLabel = when {
+                                state.pushConnected -> "🟢 Push Live (Battery Saver)"
+                                state.serverOnline -> "🟢 Connected"
+                                else -> "🟡 Offline (Auto-Reconnecting)"
+                            }
                             Text(
                                 text = "Fleet Synced • v${state.policyVersion} • $netLabel",
                                 style = MaterialTheme.typography.labelLarge,
@@ -210,6 +214,28 @@ fun FocusScreen(state: FocusUiState, now: State<Long>) {
                         TextButton(onClick = { scope.launch { state.syncNow() } }) {
                             Text("Sync")
                         }
+                    }
+                }
+            }
+        }
+
+        if (state.specialBypassUntil > t) {
+            val leftBypass = FocusLogic.formatClock((state.specialBypassUntil - t).coerceAtLeast(0L))
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Special-Reason System Bypass Active ($leftBypass)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Audited to Server. Settings and protected screens are temporarily accessible.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
@@ -247,9 +273,57 @@ fun FocusScreen(state: FocusUiState, now: State<Long>) {
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatTile("Day streak", "${summary.streak}", Modifier.weight(1f))
+                StatTile("Screen On", FocusLogic.formatMinutes(state.screenOnSeconds / 60), Modifier.weight(1f))
                 StatTile("Focus today", FocusLogic.formatMinutes(summary.focusToday), Modifier.weight(1f))
                 StatTile("Blocks today", "${summary.blocksToday}", Modifier.weight(1f))
+            }
+        }
+
+        if (state.remoteLocked || state.systemLockDeviceAuthorized) {
+            item {
+                var showBypassPrompt by remember { mutableStateOf(false) }
+                var reasonText by remember { mutableStateOf("Need urgent access to System Settings / Wi-Fi") }
+                if (showBypassPrompt) {
+                    AlertDialog(
+                        onDismissRequest = { showBypassPrompt = false },
+                        title = { Text("Special-Reason Bypass (5m)") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Unlocks system apps & emergency lockdown for 5 minutes and logs the reason to Server.")
+                                OutlinedTextField(
+                                    value = reasonText,
+                                    onValueChange = { reasonText = it },
+                                    label = { Text("Special reason") },
+                                    singleLine = true
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                state.activateSpecialBypass(reasonText)
+                                showBypassPrompt = false
+                            }) { Text("Confirm Bypass") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showBypassPrompt = false }) { Text("Cancel") }
+                        }
+                    )
+                }
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Emergency System Bypass", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("Unstuck Settings or emergency access with audited reason.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = { showBypassPrompt = true }) { Text("Bypass 5m") }
+                    }
+                }
             }
         }
 

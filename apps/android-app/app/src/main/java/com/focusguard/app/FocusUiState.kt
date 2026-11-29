@@ -39,6 +39,16 @@ class FocusUiState(private val context: Context) {
         private set
     var serverOnline by mutableStateOf(false)
         private set
+    var pushConnected by mutableStateOf(false)
+        private set
+    var screenOnSeconds by mutableIntStateOf(0)
+        private set
+    var systemLockDeviceAuthorized by mutableStateOf(false)
+        private set
+    var systemLockServerRequested by mutableStateOf(false)
+        private set
+    var specialBypassUntil by mutableLongStateOf(0L)
+        private set
     var schedules by mutableStateOf<List<Schedule>>(emptyList())
         private set
     var backendUrl by mutableStateOf(FocusPrefs.DEFAULT_BACKEND_URL)
@@ -88,6 +98,11 @@ class FocusUiState(private val context: Context) {
         remoteBlockedWebsites = FocusPrefs.remoteBlockedWebsites(context)
         remoteTimedBlocks = FocusPrefs.remoteTimedBlocks(context)
         serverOnline = FocusPrefs.isServerOnline(context)
+        pushConnected = FocusPushSocket.isConnected
+        screenOnSeconds = FocusPrefs.todayScreenOnSeconds(context)
+        systemLockDeviceAuthorized = FocusPrefs.isSystemLockDeviceAuthorized(context)
+        systemLockServerRequested = FocusPrefs.isSystemLockServerRequested(context)
+        specialBypassUntil = FocusPrefs.specialBypassUntil(context)
         schedules = FocusPrefs.schedules(context)
         backendUrl = FocusPrefs.backendUrl(context)
         deviceName = FocusPrefs.deviceName(context)
@@ -221,7 +236,21 @@ class FocusUiState(private val context: Context) {
         refresh()
     }
 
+    fun updateSystemLockDeviceAuthorization(allowed: Boolean) {
+        FocusPrefs.setSystemLockDeviceAuthorized(context, allowed)
+        refresh()
+    }
+
+    fun activateSpecialBypass(reason: String) {
+        val cleanReason = reason.trim().ifBlank { "Special emergency access on device" }
+        FocusPrefs.grantSpecialBypass(context, cleanReason)
+        FocusBackendClient.reportSpecialBypassEvent(context, "System & Strict Locks", cleanReason)
+        syncStatusMessage = "5m Special-Reason Bypass active ($cleanReason)"
+        refresh()
+    }
+
     fun unpairBackend() {
+        FocusPushSocket.stop()
         FocusPrefs.clearPairing(context)
         syncStatusMessage = "Disconnected from backend."
         refresh()

@@ -221,6 +221,27 @@ func (h *Hub) BroadcastToUser(userID uuid.UUID, msg EventMessage) {
 	}{UserID: userID, Message: msg}
 }
 
+func (h *Hub) SendToDevice(deviceID uuid.UUID, msg EventMessage) bool {
+	if deviceID == uuid.Nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	clients, exists := h.deviceMap[deviceID]
+	if !exists || len(clients) == 0 {
+		return false
+	}
+	sent := false
+	for client := range clients {
+		select {
+		case client.Send <- msg:
+			sent = true
+		default:
+		}
+	}
+	return sent
+}
+
 func (h *Hub) DisconnectDevice(deviceID uuid.UUID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

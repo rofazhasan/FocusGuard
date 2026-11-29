@@ -622,7 +622,25 @@ async function connectWebSocket(forceReconnect = false) {
               });
               await policyCache.setFocusSession(policyEngine.focusSession);
               if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', `Activated ${mins}m remote focus`);
+            } else if (cmdType === 'SYNC_NOW') {
+              await syncPoliciesFromCloud();
+              await flushUsageToServer();
+              if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', 'Synchronized browser extension telemetry');
             }
+          }
+        } else if (eventName === 'SYNC_NOW') {
+          await syncPoliciesFromCloud();
+          await flushUsageToServer();
+        } else if (eventName === 'SYSTEM_CLEAN_RESET') {
+          policyEngine.setPolicies([]);
+          policyEngine.setTodayUsage({});
+          policyEngine.setFocusSession(null);
+          await policyCache.updatePolicies([], 1);
+          await policyCache.setTodayUsage({});
+          await policyCache.setLastSyncedUsage({});
+          await policyCache.setFocusSession(null);
+          if (typeof DNRPolicyCompiler !== 'undefined') {
+            await DNRPolicyCompiler.syncWithBrowser([]);
           }
         }
       } catch (e) {
@@ -792,6 +810,60 @@ if (chrome.idle) {
   });
 }
 
+async function flushUsageToServer() {
+  try {
+    const token = await getOrFetchAuthToken();
+    const devId = await getOrCreateDeviceId();
+    const cached = await policyCache.getStoredData();
+    const todayUsage = cached.todayUsage || {};
+    const lastSynced = cached.lastSyncedUsage || {};
+    const newSynced = { ...lastSynced };
+
+    const usageDeltas = [];
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    for (const [rawTarget, rawSec] of Object.entries(todayUsage)) {
+      const target = String(rawTarget || '').toLowerCase().replace(/^www\./, '');
+      const sec = Math.min(86400, Math.max(0, Number(rawSec) || 0));
+      const prev = lastSynced[target] || 0;
+      const delta = Math.min(43200, sec - prev);
+      if (delta > 0 && target) {
+        usageDeltas.push({
+          id: `ext_delta_${devId}_${target}_${Date.now()}`,
+          targetValue: target,
+          durationSeconds: delta,
+          date: todayStr
+        });
+        newSynced[target] = sec;
+      }
+    }
+
+    if (usageDeltas.length > 0) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch(`${API_BASE}/usage/sync`, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({
+          deviceId: devId,
+          idempotencyKey: `ext_batch_${devId}_${Date.now()}`,
+          usageDeltas: usageDeltas
+        })
+      });
+
+      if (res.ok) {
+        await policyCache.setLastSyncedUsage(newSynced);
+        console.log(`[FocusGuard Extension] Incremental usage synced (${usageDeltas.length} targets).`);
+      }
+    }
+
+    await flushOfflineEvents();
+  } catch (err) {
+    console.warn('[FocusGuard Extension] Usage sync skipped (offline mode).');
+  }
+}
+
 // Periodic Alarm for Incremental Usage Synchronization & Reconnect Watchdog
 if (chrome.alarms) {
   chrome.alarms.onAlarm.addListener(async (alarm) => {
@@ -816,56 +888,7 @@ if (chrome.alarms) {
           timestamp: Date.now()
         }));
       }
-      try {
-        const token = await getOrFetchAuthToken();
-        const devId = await getOrCreateDeviceId();
-        const cached = await policyCache.getStoredData();
-        const todayUsage = cached.todayUsage || {};
-        const lastSynced = cached.lastSyncedUsage || {};
-        const newSynced = { ...lastSynced };
-
-        const usageDeltas = [];
-        const todayStr = new Date().toISOString().split('T')[0];
-
-        for (const [target, sec] of Object.entries(todayUsage)) {
-          const prev = lastSynced[target] || 0;
-          const delta = sec - prev;
-          if (delta > 0) {
-            usageDeltas.push({
-              id: `ext_delta_${devId}_${target}_${Date.now()}`,
-              targetValue: target,
-              durationSeconds: delta,
-              date: todayStr
-            });
-            newSynced[target] = sec;
-          }
-        }
-
-        if (usageDeltas.length > 0) {
-          const headers = { 'Content-Type': 'application/json' };
-          if (token) headers['Authorization'] = `Bearer ${token}`;
-
-          const res = await fetch(`${API_BASE}/usage/sync`, {
-            method: 'POST',
-            headers: headers,
-            body: JSON.stringify({
-              deviceId: devId,
-              idempotencyKey: `ext_batch_${devId}_${Date.now()}`,
-              usageDeltas: usageDeltas
-            })
-          });
-
-          if (res.ok) {
-            await policyCache.setLastSyncedUsage(newSynced);
-            console.log(`[FocusGuard Extension] Incremental usage synced (${usageDeltas.length} targets).`);
-          }
-        }
-
-        // Also flush any pending offline events
-        await flushOfflineEvents();
-      } catch (err) {
-        console.warn('[FocusGuard Extension] Periodic sync skipped (offline mode).');
-      }
+      await flushUsageToServer();
     }
   });
 }
@@ -884,9 +907,6 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect)
         : (msg.hostname || 'unknown');
 
       if (msg.type === 'PAGE_ACTIVE_TICK') {
-        policyEngine.updateUsage(normDomain, 1);
-        await policyCache.setTodayUsage(policyEngine.todayUsage);
-
         const evalResult = policyEngine.evaluate(msg.url);
         if (evalResult.action === 'BLOCK') {
           const blockUrl = buildBlockPageUrl(normDomain, evalResult);

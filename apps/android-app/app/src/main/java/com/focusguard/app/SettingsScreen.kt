@@ -218,8 +218,19 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
                 )
                 HorizontalDivider()
                 SwitchRow(
-                    title = "Protect FocusGuard",
-                    subtitle = "Also block Settings and uninstall screens while focus is on, so the service can't be switched off.",
+                    title = "Allow Server to Lock System Apps (Dual Auth)",
+                    subtitle = "Keeps Android Settings & Package Installer UNLOCKED unless BOTH you and the Server enable System App Lock.",
+                    checked = state.systemLockDeviceAuthorized,
+                    enabled = !(state.systemLockDeviceAuthorized && state.remoteLocked),
+                    onChange = {
+                        state.updateSystemLockDeviceAuthorization(it)
+                        scope.launch { state.syncNow() }
+                    }
+                )
+                HorizontalDivider()
+                SwitchRow(
+                    title = "Protect FocusGuard locally",
+                    subtitle = "Only active during local sessions if Dual-Auth System Lock is enabled.",
                     checked = state.protectSettings,
                     enabled = !(state.protectSettings && locked),
                     onChange = { state.setProtect(it) }

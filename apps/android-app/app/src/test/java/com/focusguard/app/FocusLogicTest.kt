@@ -141,7 +141,16 @@ class FocusLogicTest {
     @Test
     fun protectSettingsBlocksSettingsOnlyWhenEnabled() {
         assertFalse(FocusLogic.shouldBlock("com.android.settings", emptySet(), false, own))
-        assertTrue(FocusLogic.shouldBlock("com.android.settings", emptySet(), true, own))
+        assertFalse(FocusLogic.shouldBlock("com.android.settings", emptySet(), true, own, remoteLocked = true, systemLockDualAuthorized = false))
+        assertTrue(FocusLogic.shouldBlock("com.android.settings", emptySet(), true, own, remoteLocked = true, systemLockDualAuthorized = true))
+    }
+
+    @Test
+    fun categorizesCommonAppsAutomatically() {
+        assertEquals("Video", FocusLogic.categorizeApp("com.google.android.youtube", "YouTube"))
+        assertEquals("Social", FocusLogic.categorizeApp("com.instagram.android", "Instagram"))
+        assertEquals("System", FocusLogic.categorizeApp("com.android.settings", "Settings"))
+        assertEquals("Browser", FocusLogic.categorizeApp("com.android.chrome", "Chrome"))
     }
 
     @Test

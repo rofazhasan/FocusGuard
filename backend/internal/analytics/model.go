@@ -4,9 +4,21 @@ type AppUsageDto struct {
 	Name         string `json:"name"`
 	TargetValue  string `json:"targetValue"`
 	Category     string `json:"category"`
+	Icon         string `json:"icon,omitempty"`
 	UsedMinutes  int    `json:"usedMinutes"`
 	UsedSeconds  int    `json:"usedSeconds"`
 	LimitMinutes int    `json:"limitMinutes"`
+}
+
+type DeviceScreenTimeDto struct {
+	DeviceID          string        `json:"deviceId"`
+	DeviceName        string        `json:"deviceName"`
+	Platform          string        `json:"platform"`
+	Status            string        `json:"status"`
+	ActiveTarget      string        `json:"activeTarget,omitempty"`
+	ScreenOnSeconds   int           `json:"screenOnSeconds"`
+	ScreenOnFormatted string        `json:"screenOnFormatted"`
+	TopApps           []AppUsageDto `json:"topApps"`
 }
 
 type WebsiteUsageDto struct {
@@ -46,6 +58,7 @@ type DailyAnalyticsResponse struct {
 	BudgetTotalMinutes  int                     `json:"budgetTotalMinutes"`
 	RemainingMinutes    int                     `json:"remainingMinutes"`
 	TopApplications     []AppUsageDto           `json:"topApplications"`
+	DeviceScreenTimes   []DeviceScreenTimeDto   `json:"deviceScreenTimes"`
 	BlockedEventsCount  int                     `json:"blockedEventsCount"`
 	AttentionScore      AttentionScoreBreakdown `json:"attentionScore"`
 	ServerTimestamp     int64                   `json:"serverTimestamp"`

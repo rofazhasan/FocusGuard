@@ -1,8 +1,10 @@
 package com.focusguard.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -10,12 +12,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -40,6 +44,8 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     private var lastUrlScanAt = 0L
     private var lastTrackedPkg: String? = null
     private var lastTrackedAt: Long = 0L
+    private var screenSessionStartedAt: Long = 0L
+    private var screenReceiverRegistered: Boolean = false
 
     private var iconView: ImageView? = null
     private var messageView: TextView? = null
@@ -48,6 +54,28 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     private var askExtensionButton: Button? = null
     @Volatile
     private var lastBgSyncAt = 0L
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val now = System.currentTimeMillis()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    if (screenSessionStartedAt == 0L) screenSessionStartedAt = now
+                    FocusPushSocket.triggerImmediatePingOrReconnect(this@FocusGuardAccessibilityService)
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    flushForegroundUsage(now)
+                    flushScreenOnDuration(now)
+                    screenSessionStartedAt = 0L
+                    if (FocusPrefs.isPaired(this@FocusGuardAccessibilityService) && FocusPrefs.dirtyUsageSeconds(this@FocusGuardAccessibilityService) > 0) {
+                        Thread {
+                            runBlocking { FocusBackendClient.syncAll(this@FocusGuardAccessibilityService, forceTelemetry = true) }
+                        }.start()
+                    }
+                }
+            }
+        }
+    }
 
     /** Runs once a second while the overlay is up: updates the countdown, drops it when focus/timer ends. */
     private val ticker = object : Runnable {
@@ -76,25 +104,40 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     /** Fires when a pause or a schedule window changes state while an app is open. */
     private val recheck = Runnable { evaluate(lastPackage, System.currentTimeMillis()) }
 
-    /** Polls backend while AccessibilityService runs so remote blocks/unblocks apply even mid-app. */
+    /** Instruction-driven battery saver: WS handles instant pushes; 60s safety check only syncs if WS down or dirty telemetry >= 3m. */
     private val periodicSync = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
-            flushForegroundUsage(now)
-            maybeBackgroundSync(now)
-            handler.postDelayed(this, 5_000L)
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isInteractive != false) {
+                flushForegroundUsage(now)
+                flushScreenOnDuration(now)
+                maybeBackgroundSync(now)
+            }
+            handler.postDelayed(this, 60_000L)
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        screenSessionStartedAt = System.currentTimeMillis()
+        if (!screenReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            registerReceiver(screenReceiver, filter)
+            screenReceiverRegistered = true
+        }
         FocusBackendClient.setSyncListener {
             handler.post { evaluate(lastPackage, System.currentTimeMillis()) }
         }
         FocusBackendClient.registerNetworkMonitor(this)
+        FocusPushSocket.start(this)
         handler.removeCallbacks(periodicSync)
-        handler.postDelayed(periodicSync, 1_500L)
+        handler.postDelayed(periodicSync, 2_000L)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -107,7 +150,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         FocusPrefs.settleSession(this, now)
 
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            if (pkg in FocusLogic.BROWSER_PACKAGES && now - lastUrlScanAt >= 350L) {
+            if (pkg in FocusLogic.BROWSER_PACKAGES && now - lastUrlScanAt >= 450L) {
                 lastUrlScanAt = now
                 val domain = scanBrowserDomain()
                 if (domain != currentBrowserDomain) {
@@ -130,13 +173,13 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         if (isTransient(pkg)) return
 
         flushForegroundUsage(now)
+        flushScreenOnDuration(now)
         lastTrackedPkg = pkg
         lastTrackedAt = now
         lastPackage = pkg
         currentBrowserDomain = if (pkg in FocusLogic.BROWSER_PACKAGES) scanBrowserDomain() else null
         FocusPrefs.setLastForegroundApp(this, pkg, currentBrowserDomain ?: appLabel(pkg))
         evaluate(pkg, now)
-        maybeBackgroundSync(now)
     }
 
     private fun scanBrowserDomain(): String? {
@@ -161,7 +204,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         val prev = lastTrackedPkg
         val started = lastTrackedAt
         if (!prev.isNullOrBlank() && started > 0L && prev != packageName) {
-            val deltaSec = ((now - started) / 1000L).toInt().coerceIn(0, 30)
+            val deltaSec = ((now - started) / 1000L).toInt().coerceIn(0, 120)
             if (deltaSec > 0) {
                 FocusPrefs.incrementAppUsageSeconds(this, prev, deltaSec)
                 lastTrackedAt = now
@@ -171,12 +214,28 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun flushScreenOnDuration(now: Long) {
+        if (screenSessionStartedAt <= 0L) {
+            screenSessionStartedAt = now
+            return
+        }
+        val deltaSec = ((now - screenSessionStartedAt) / 1000L).toInt().coerceIn(0, 180)
+        if (deltaSec > 0) {
+            FocusPrefs.incrementScreenOnSeconds(this, deltaSec)
+        }
+        screenSessionStartedAt = now
+    }
+
     private fun maybeBackgroundSync(now: Long) {
         if (!FocusPrefs.isPaired(this)) return
-        if (now - lastBgSyncAt < 5_000L) return
+        FocusPushSocket.start(this)
+        val dirty = FocusPrefs.dirtyUsageSeconds(this)
+        val needSafetySync = !FocusPushSocket.isConnected || dirty >= 180
+        if (!needSafetySync) return
+        if (now - lastBgSyncAt < 30_000L) return
         lastBgSyncAt = now
         Thread {
-            kotlinx.coroutines.runBlocking { FocusBackendClient.syncAll(this@FocusGuardAccessibilityService) }
+            runBlocking { FocusBackendClient.syncAll(this@FocusGuardAccessibilityService, forceTelemetry = dirty >= 60) }
             handler.post { evaluate(lastPackage, System.currentTimeMillis()) }
         }.start()
     }
@@ -188,15 +247,19 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun isRemoteBlocked(pkg: String, domain: String?, now: Long): Boolean {
+        if (FocusLogic.isSystemPackage(pkg)) {
+            if (FocusPrefs.isSpecialBypassActive(this, now)) return false
+            if (!FocusPrefs.isDualSystemLockActive(this)) return false
+            return pkg in FocusPrefs.effectiveRemoteBlockedApps(this, now) || FocusPrefs.isRemoteLocked(this)
+        }
+        if (FocusPrefs.isSpecialBypassActive(this, now) && FocusPrefs.isRemoteLocked(this)) {
+            return false
+        }
         if (FocusPrefs.isRemoteLocked(this) && pkg != packageName && !FocusLogic.isSafeDuringLockdown(pkg)) {
             return true
         }
         if (pkg in FocusPrefs.effectiveRemoteBlockedApps(this, now)) return true
         if (blockedWebsiteFor(domain, now) != null) return true
-        if ((FocusPrefs.hasAnyRemoteEnforcement(this, now) || FocusPrefs.protectSettings(this)) && pkg in FocusLogic.PROTECTED_PACKAGES) {
-            // Protect Settings/PackageInstaller when focus or server rules are active
-            return FocusPrefs.hasAnyRemoteEnforcement(this, now) || FocusPrefs.isFocusActive(this, now)
-        }
         return false
     }
 
@@ -228,9 +291,10 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     private fun isBlocked(pkg: String): Boolean = FocusLogic.shouldBlock(
         packageName = pkg,
         blockedApps = FocusPrefs.effectiveBlockedApps(this),
-        protectSettings = FocusPrefs.protectSettings(this) || FocusPrefs.isRemoteLocked(this),
+        protectSettings = FocusPrefs.protectSettings(this),
         ownPackage = packageName,
-        remoteLocked = FocusPrefs.isRemoteLocked(this)
+        remoteLocked = FocusPrefs.isRemoteLocked(this),
+        systemLockDualAuthorized = FocusPrefs.isDualSystemLockActive(this) && !FocusPrefs.isSpecialBypassActive(this)
     )
 
     private fun isTransient(pkg: String): Boolean =
@@ -528,12 +592,68 @@ class FocusGuardAccessibilityService : AccessibilityService() {
                 }.start()
             }
         }
+        val bypassBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(22, 26, 36))
+                setStroke(dp(1), Color.argb(120, 251, 191, 36))
+                cornerRadius = dp(16).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val bypassInput = EditText(this).apply {
+            hint = "Special reason (e.g. Fix Wi-Fi / Urgent call)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(148, 163, 184))
+            textSize = 14f
+        }
+        val bypassConfirm = Button(this).apply {
+            text = "Confirm 5m Special Bypass"
+            isAllCaps = false
+            setTextColor(Color.rgb(4, 36, 48))
+            background = rounded(Color.rgb(251, 191, 36), 20)
+            setOnClickListener {
+                val r = bypassInput.text?.toString()?.trim().orEmpty()
+                if (r.length < 3) {
+                    bypassInput.error = "Enter a brief reason first"
+                    return@setOnClickListener
+                }
+                val targetKey = overlayTargetKey ?: overlayPackage ?: "System"
+                FocusPrefs.grantSpecialBypass(this@FocusGuardAccessibilityService, r)
+                FocusBackendClient.reportSpecialBypassEvent(this@FocusGuardAccessibilityService, targetKey, r)
+                FocusBackendClient.showSystemNotice(
+                    this@FocusGuardAccessibilityService,
+                    "Special-Reason Bypass (5m)",
+                    "Granted for $targetKey ($r)"
+                )
+                removeOverlay()
+            }
+        }
+        bypassBox.addView(bypassInput)
+        bypassBox.addView(bypassConfirm)
+
+        val specialBypassToggle = TextView(this).apply {
+            val isSys = FocusLogic.isSystemPackage(pkg)
+            text = if (isSys) "⚡ System App Locked — Special Reason Bypass" else "Special Reason Emergency Bypass"
+            textSize = 13f
+            setTextColor(Color.rgb(251, 191, 36))
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(6))
+            setOnClickListener {
+                bypassBox.visibility = if (bypassBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+        }
+
         val emergency = TextView(this).apply {
             text = "Need to get out? Open FocusGuard"
             textSize = 14f
             setTextColor(Color.rgb(148, 163, 184))
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(16), dp(8), dp(16), dp(12))
             setOnClickListener {
                 removeOverlay()
                 startActivity(
@@ -561,6 +681,8 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             addView(quote)
             addView(homeButton)
             addView(extensionButton)
+            addView(specialBypassToggle)
+            addView(bypassBox)
             addView(emergency)
         }
 
@@ -617,6 +739,10 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         handler.removeCallbacks(recheck)
         handler.removeCallbacks(periodicSync)
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
         removeOverlay()
         return super.onUnbind(intent)
     }
@@ -624,6 +750,11 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(recheck)
         handler.removeCallbacks(periodicSync)
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
+        FocusPushSocket.stop()
         removeOverlay()
         super.onDestroy()
     }

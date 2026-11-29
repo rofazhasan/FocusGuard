@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -21,6 +24,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.DatagramPacket
@@ -59,7 +63,8 @@ data class PendingCommand(
     val targetType: String = "",
     val blockMode: String = "",
     val expiresAtMs: Long = 0L,
-    val appName: String = ""
+    val appName: String = "",
+    val lockSystemApps: Boolean = false
 )
 
 data class SyncedPolicyResult(
@@ -236,7 +241,8 @@ object BackendMapper {
                     targetType = payload.optString("targetType", ""),
                     blockMode = payload.optString("blockMode", ""),
                     expiresAtMs = payload.optLong("expiresAtMs", 0L),
-                    appName = payload.optString("appName", "")
+                    appName = payload.optString("appName", ""),
+                    lockSystemApps = payload.optBoolean("lockSystemApps", false)
                 )
             )
         }
@@ -743,11 +749,26 @@ object FocusBackendClient {
         return mapped
     }
 
-    private fun buildHealthMetadata(context: Context): JSONObject {
+    private fun encodeAppIconDataUri(context: Context, pkg: String): String {
+        return runCatching {
+            val drawable = context.packageManager.getApplicationIcon(pkg)
+            val bmp = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, 36, 36)
+            drawable.draw(canvas)
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 85, baos)
+            bmp.recycle()
+            "data:image/png;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }.getOrDefault("")
+    }
+
+    private fun buildHealthMetadata(context: Context, pendingIconUploads: MutableList<String>): JSONObject {
         val fgPkg = FocusPrefs.lastForegroundPackage(context)
         val fgLabel = FocusPrefs.lastForegroundLabel(context)
         val effectiveBlocked = FocusPrefs.effectiveBlockedApps(context)
         val usageMap = FocusPrefs.todayAppUsageSeconds(context)
+        val uploadedIcons = FocusPrefs.uploadedIconPackages(context)
         val blockedArr = JSONArray().apply { effectiveBlocked.sorted().forEach { put(it) } }
         val installed = getInstalledAppsList(context)
         val appsArr = JSONArray()
@@ -761,15 +782,22 @@ object FocusBackendClient {
             .take(120)
             .forEach { (label, pkg) ->
                 val secs = usageMap[pkg] ?: 0
-                appsArr.put(
-                    JSONObject()
-                        .put("label", label)
-                        .put("pkg", pkg)
-                        .put("blocked", pkg in effectiveBlocked)
-                        .put("foreground", pkg == fgPkg)
-                        .put("usedSeconds", secs)
-                        .put("usedMinutes", secs / 60)
-                )
+                val obj = JSONObject()
+                    .put("label", label)
+                    .put("pkg", pkg)
+                    .put("category", FocusLogic.categorizeApp(pkg, label))
+                    .put("blocked", pkg in effectiveBlocked)
+                    .put("foreground", pkg == fgPkg)
+                    .put("usedSeconds", secs)
+                    .put("usedMinutes", secs / 60)
+                if (pkg !in uploadedIcons && pendingIconUploads.size < 18) {
+                    val uri = encodeAppIconDataUri(context, pkg)
+                    if (uri.isNotBlank()) {
+                        obj.put("icon", uri)
+                        pendingIconUploads.add(pkg)
+                    }
+                }
+                appsArr.put(obj)
             }
         val activeTarget = fgLabel.ifBlank { fgPkg }.ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
         return JSONObject()
@@ -778,11 +806,13 @@ object FocusBackendClient {
             .put("foregroundLabel", fgLabel)
             .put("accessibilityOn", FocusPrefs.isServiceEnabled(context))
             .put("remoteLocked", FocusPrefs.isRemoteLocked(context))
+            .put("systemLockAuthorized", FocusPrefs.isSystemLockDeviceAuthorized(context))
+            .put("screenOnSeconds", FocusPrefs.todayScreenOnSeconds(context))
             .put("blockedApps", blockedArr)
             .put("installedApps", appsArr)
     }
 
-    suspend fun syncAll(context: Context): SyncOutcome = withContext(Dispatchers.IO) {
+    suspend fun syncAll(context: Context, forceTelemetry: Boolean = true): SyncOutcome = withContext(Dispatchers.IO) {
         var base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
         val deviceId = FocusPrefs.deviceId(context)
         val token = FocusPrefs.deviceToken(context)
@@ -803,12 +833,13 @@ object FocusBackendClient {
 
         val wasOnline = FocusPrefs.isServerOnline(context)
 
-        // 1. Heartbeat (auto-recovers backend IP on Wi-Fi changes without unpairing)
+        // 1. Heartbeat (includes screen-on time, categories, and up to 18 un-uploaded PNG icons per sync)
+        val newIconsUploaded = mutableListOf<String>()
         val hbPayload = JSONObject()
-            .put("appVersion", "1.3")
+            .put("appVersion", "2.0")
             .put("policyVersion", FocusPrefs.policyVersion(context))
             .put("protectionState", stateLabel)
-            .put("healthMetadata", buildHealthMetadata(context))
+            .put("healthMetadata", buildHealthMetadata(context, newIconsUploaded))
             .put("timestamp", isoNow())
         var hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
         if (hbResp == null && now - lastDiscoveryAttemptAt > 6_000L) {
@@ -825,6 +856,10 @@ object FocusBackendClient {
             val code = hbResp?.code ?: 0
             return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Offline / reconnecting ($code)…")
         }
+        if (newIconsUploaded.isNotEmpty()) {
+            FocusPrefs.markIconPackagesUploaded(context, newIconsUploaded)
+        }
+        FocusPushSocket.start(context)
 
         FocusPrefs.setServerOnline(context, true)
         val revokedOfflineGrace = FocusPrefs.clearOfflineAccessOnReconnect(context)
@@ -876,10 +911,12 @@ object FocusBackendClient {
                 when (cmd.commandType) {
                     "LOCKDOWN_DEVICE", "LOCK_DEVICE" -> {
                         FocusPrefs.setRemoteLocked(context, true, cmd.reason)
+                        FocusPrefs.setSystemLockServerRequested(context, cmd.lockSystemApps)
                         showRemoteNotification(context, "FocusGuard Lockdown", cmd.reason.ifBlank { "Device locked by controller" })
                     }
                     "UNLOCK_DEVICE", "LIFT_LOCKDOWN" -> {
                         FocusPrefs.setRemoteLocked(context, false, "")
+                        FocusPrefs.setSystemLockServerRequested(context, false)
                         showRemoteNotification(context, "FocusGuard Unlocked", cmd.reason.ifBlank { "Remote lockdown lifted by Server" })
                     }
                     "STOP_APP", "BLOCK_APP" -> {
@@ -887,6 +924,9 @@ object FocusBackendClient {
                             cmd.targetType.equals("DOMAIN", true) ||
                             BackendMapper.isLikelyDomain(cmd.target)
                         val mappedPkgs = resolveTargetPackages(context, cmd.target)
+                        if (cmd.lockSystemApps || mappedPkgs.any { FocusLogic.isSystemPackage(it) }) {
+                            FocusPrefs.setSystemLockServerRequested(context, cmd.lockSystemApps)
+                        }
                         val domain = BackendMapper.normalizeDomainTarget(cmd.target)
                         val label = cmd.appName.ifBlank { cmd.target }
                         if (cmd.expiresAtMs > System.currentTimeMillis()) {
@@ -957,45 +997,40 @@ object FocusBackendClient {
             }
         }
 
-        // 4. Per-App Usage Delta Sync
-        val usageMap = FocusPrefs.todayAppUsageSeconds(context)
-        val seq = FocusPrefs.nextSyncSequence(context)
-        val deltas = JSONArray()
-        val prevSnapshot = lastSyncedAppSeconds
-        val updatedSnapshot = prevSnapshot.toMutableMap()
-        for ((pkg, totalSec) in usageMap) {
-            val prev = prevSnapshot[pkg] ?: 0
-            val delta = totalSec - prev
-            if (delta > 0) {
-                deltas.put(
-                    JSONObject()
-                        .put("id", "android_${deviceId.take(8)}_${todayDate()}_${pkg}_$seq")
-                        .put("targetValue", pkg)
-                        .put("durationSeconds", delta)
-                        .put("date", todayDate())
-                )
-                updatedSnapshot[pkg] = totalSec
+        // 4. Per-App Usage Delta Sync (coalesced to protect battery; skipped unless dirty or forced)
+        if (forceTelemetry || FocusPrefs.dirtyUsageSeconds(context) >= 60) {
+            val usageMap = FocusPrefs.todayAppUsageSeconds(context)
+            val seq = FocusPrefs.nextSyncSequence(context)
+            val deltas = JSONArray()
+            val prevSnapshot = lastSyncedAppSeconds
+            val updatedSnapshot = prevSnapshot.toMutableMap()
+            for ((pkg, totalSec) in usageMap) {
+                val prev = prevSnapshot[pkg] ?: 0
+                val delta = (totalSec - prev).coerceIn(0, 43_200)
+                if (delta > 0) {
+                    deltas.put(
+                        JSONObject()
+                            .put("id", "android_${deviceId.take(8)}_${todayDate()}_${pkg}_$seq")
+                            .put("targetValue", pkg)
+                            .put("durationSeconds", delta)
+                            .put("date", todayDate())
+                    )
+                    updatedSnapshot[pkg] = totalSec
+                }
             }
-        }
-        if (deltas.length() == 0) {
-            val today = FocusPrefs.summary(context, now)
-            if (today.focusToday > 0 || today.blocksToday > 0) {
-                deltas.put(
-                    JSONObject()
-                        .put("id", "android_${deviceId.take(8)}_${todayDate()}_$seq")
-                        .put("targetValue", topApp.ifBlank { "android.focus.session" })
-                        .put("durationSeconds", today.focusToday * 60)
-                        .put("date", todayDate())
-                )
+            if (deltas.length() > 0) {
+                val usagePayload = JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("syncSequence", seq)
+                    .put("usageDeltas", deltas)
+                val usageResp = runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token) }.getOrNull()
+                if (usageResp != null && usageResp.code in 200..299) {
+                    lastSyncedAppSeconds = updatedSnapshot
+                    FocusPrefs.clearDirtyUsage(context)
+                }
+            } else {
+                FocusPrefs.clearDirtyUsage(context)
             }
-        }
-        val usagePayload = JSONObject()
-            .put("deviceId", deviceId)
-            .put("syncSequence", seq)
-            .put("usageDeltas", deltas)
-        val usageResp = runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token) }.getOrNull()
-        if (usageResp != null && usageResp.code in 200..299) {
-            lastSyncedAppSeconds = updatedSnapshot
         }
 
         FocusPrefs.setLastSyncAt(context, System.currentTimeMillis())
@@ -1011,6 +1046,28 @@ object FocusBackendClient {
 
     fun showSystemNotice(context: Context, title: String, message: String) {
         showRemoteNotification(context, title, message)
+    }
+
+    fun reportSpecialBypassEvent(context: Context, target: String, reason: String) {
+        val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
+        val deviceId = FocusPrefs.deviceId(context)
+        val token = FocusPrefs.deviceToken(context)
+        if (deviceId.isBlank() || token.isBlank()) return
+        Thread {
+            val payload = JSONObject().put(
+                "events",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "bypass_${deviceId.take(8)}_${System.currentTimeMillis()}")
+                        .put("deviceId", deviceId)
+                        .put("eventType", "SPECIAL_REASON_BYPASS")
+                        .put("targetValue", target)
+                        .put("details", reason)
+                        .put("timestamp", isoNow())
+                )
+            )
+            runCatching { request("POST", "$base/events/batch", payload.toString(), token) }
+        }.start()
     }
 
     suspend fun requestExtension(context: Context, targetValue: String, minutes: Int, reason: String): Pair<Boolean, String> =

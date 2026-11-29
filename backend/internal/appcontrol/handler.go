@@ -3,11 +3,14 @@ package appcontrol
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -27,6 +30,7 @@ type Handler struct {
 	wsHub       *events.Hub
 	mu          sync.Mutex
 	stoppedApps map[string]string // cleanLowerName -> displayName for apps stopped/hidden via UI
+	iconCache   map[string]string // cleanLowerName -> data:image/png;base64,...
 }
 
 func NewHandler(db *sql.DB, wsHub *events.Hub) *Handler {
@@ -34,7 +38,75 @@ func NewHandler(db *sql.DB, wsHub *events.Hub) *Handler {
 		db:          db,
 		wsHub:       wsHub,
 		stoppedApps: make(map[string]string),
+		iconCache:   make(map[string]string),
 	}
+}
+
+func (h *Handler) getMacAppIcon(appName string) string {
+	if runtime.GOOS != "darwin" || appName == "" {
+		return ""
+	}
+	clean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(appName)), ".app")
+	h.mu.Lock()
+	if cached, exists := h.iconCache[clean]; exists {
+		h.mu.Unlock()
+		return cached
+	}
+	h.mu.Unlock()
+
+	iconDataURI := extractMacAppIconDataURI(appName)
+	h.mu.Lock()
+	h.iconCache[clean] = iconDataURI
+	h.mu.Unlock()
+	return iconDataURI
+}
+
+func extractMacAppIconDataURI(appName string) string {
+	searchRoots := []string{
+		"/Applications",
+		"/System/Applications",
+		"/System/Applications/Utilities",
+		"/Applications/Utilities",
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		searchRoots = append(searchRoots, filepath.Join(home, "Applications"))
+	}
+	var appBundle string
+	for _, root := range searchRoots {
+		candidate := filepath.Join(root, appName+".app")
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			appBundle = candidate
+			break
+		}
+	}
+	if appBundle == "" {
+		return ""
+	}
+	resDir := filepath.Join(appBundle, "Contents", "Resources")
+	icnsFiles, _ := filepath.Glob(filepath.Join(resDir, "*.icns"))
+	if len(icnsFiles) == 0 {
+		return ""
+	}
+	chosen := icnsFiles[0]
+	for _, f := range icnsFiles {
+		base := strings.ToLower(filepath.Base(f))
+		if strings.Contains(base, "appicon") || strings.Contains(base, "icon") {
+			chosen = f
+			break
+		}
+	}
+	tmpOut := filepath.Join(os.TempDir(), fmt.Sprintf("fg_icon_%d.png", time.Now().UnixNano()))
+	defer os.Remove(tmpOut)
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "sips", "-s", "format", "png", "-z", "48", "48", chosen, "--out", tmpOut).Run(); err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(tmpOut)
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b)
 }
 
 var protectedApps = map[string]bool{
@@ -109,6 +181,7 @@ func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
 type RunningAppItem struct {
 	Name          string `json:"name"`
 	Category      string `json:"category"`
+	Icon          string `json:"icon,omitempty"`
 	FormattedTime string `json:"formattedTime"`
 	TotalSeconds  int    `json:"totalSeconds"`
 	IsBlocked     bool   `json:"isBlocked"`
@@ -226,6 +299,7 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		items = append(items, RunningAppItem{
 			Name:          name,
 			Category:      categorizeApp(name),
+			Icon:          h.getMacAppIcon(name),
 			FormattedTime: formatDuration(secs),
 			TotalSeconds:  secs,
 			IsBlocked:     isBlocked,
@@ -251,6 +325,7 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		items = append(items, RunningAppItem{
 			Name:          origName,
 			Category:      categorizeApp(origName) + " (Stopped)",
+			Icon:          h.getMacAppIcon(origName),
 			FormattedTime: formatDuration(secs),
 			TotalSeconds:  secs,
 			IsBlocked:     strings.ToUpper(pol.mode) != "ALLOW",
@@ -276,6 +351,7 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		items = append(items, RunningAppItem{
 			Name:          origName,
 			Category:      categorizeApp(origName) + " (Stopped)",
+			Icon:          h.getMacAppIcon(origName),
 			FormattedTime: formatDuration(secs),
 			TotalSeconds:  secs,
 			IsBlocked:     false,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,11 +79,17 @@ func (h *Handler) SyncUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		defer tx.Rollback()
 
-		// Upsert daily usage aggregates from deltas with deduplication
+		// Upsert daily usage aggregates from deltas with deduplication and physical daily bounds (<= 86400s)
 		for _, delta := range req.UsageDeltas {
 			if delta.DurationSeconds <= 0 || delta.TargetValue == "" {
 				continue
 			}
+			// Reject absurd single-delta spikes (> 12h in one delta packet)
+			safeDelta := delta.DurationSeconds
+			if safeDelta > 43200 {
+				safeDelta = 43200
+			}
+			normTarget := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(delta.TargetValue)), "www.")
 			dateVal := delta.Date
 			if dateVal == "" {
 				dateVal = todayStr
@@ -90,15 +97,14 @@ func (h *Handler) SyncUsage(w http.ResponseWriter, r *http.Request) {
 
 			deltaID := delta.ID
 			if deltaID == "" {
-				deltaID = fmt.Sprintf("delta:%s:%s:%s:%d:%d", req.DeviceID.String(), delta.TargetValue, dateVal, delta.DurationSeconds, req.SyncSequence)
+				deltaID = fmt.Sprintf("delta:%s:%s:%s:%d:%d", req.DeviceID.String(), normTarget, dateVal, safeDelta, req.SyncSequence)
 			}
 
 			// Atomic deduplication check
 			insertDeltaQ := `INSERT INTO processed_usage_deltas (id, device_id, target_value, date, duration_seconds)
 			                 VALUES ($1, $2, $3, $4, $5)`
-			_, err = tx.ExecContext(r.Context(), insertDeltaQ, deltaID, req.DeviceID.String(), delta.TargetValue, dateVal, delta.DurationSeconds)
+			_, err = tx.ExecContext(r.Context(), insertDeltaQ, deltaID, req.DeviceID.String(), normTarget, dateVal, safeDelta)
 			if err != nil {
-				// Already processed delta! Skip adding to avoid duplicate accumulation
 				logger.Info("Skipping already processed usage delta", "deltaID", deltaID)
 				continue
 			}
@@ -106,10 +112,13 @@ func (h *Handler) SyncUsage(w http.ResponseWriter, r *http.Request) {
 			upsertQ := `INSERT INTO usage_aggregates (id, user_id, device_id, target_value, date, total_duration_seconds, updated_at)
 			            VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
 			            ON CONFLICT (user_id, device_id, target_value, date)
-			            DO UPDATE SET total_duration_seconds = usage_aggregates.total_duration_seconds + EXCLUDED.total_duration_seconds,
+			            DO UPDATE SET total_duration_seconds = CASE
+			                WHEN usage_aggregates.total_duration_seconds + EXCLUDED.total_duration_seconds > 86400 THEN 86400
+			                ELSE usage_aggregates.total_duration_seconds + EXCLUDED.total_duration_seconds
+			            END,
 			                           updated_at = CURRENT_TIMESTAMP`
 			recordID := uuid.New().String()
-			_, err = tx.ExecContext(r.Context(), upsertQ, recordID, claims.UserID.String(), req.DeviceID.String(), delta.TargetValue, dateVal, delta.DurationSeconds)
+			_, err = tx.ExecContext(r.Context(), upsertQ, recordID, claims.UserID.String(), req.DeviceID.String(), normTarget, dateVal, safeDelta)
 			if err != nil {
 				logger.Error("Failed to upsert usage delta", "error", err)
 			}

@@ -2,8 +2,10 @@ package com.focusguard.app
 
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,10 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -39,15 +45,25 @@ import androidx.compose.ui.unit.dp
 fun AppsScreen(state: FocusUiState, now: State<Long>, apps: List<AppEntry>?) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
     val locked = state.listLocked(now.value)
+    val categories = listOf("All", "Social", "Video", "Games", "Messaging", "Browser", "System", "Blocked")
+    val usageByPkg = remember(state.version) { FocusPrefs.todayAppUsageSeconds(context) }
 
     // Apps that were blocked when this tab opened float to the top; the order then stays
     // put while you tick boxes, so rows don't jump around under your finger.
     val initiallyBlocked = remember(state.remoteBlocked) { state.blocked + state.remoteBlocked }
-    val visibleApps = remember(apps, query) {
+    val visibleApps = remember(apps, query, selectedCategory, state.blocked, state.remoteBlocked) {
         val q = query.trim()
         apps.orEmpty()
-            .filter { q.isEmpty() || it.label.contains(q, ignoreCase = true) }
+            .filter { q.isEmpty() || it.label.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true) }
+            .filter { entry ->
+                when (selectedCategory) {
+                    "All" -> true
+                    "Blocked" -> entry.pkg in state.blocked || entry.pkg in state.remoteBlocked || (state.remoteTimedBlocks[entry.pkg] ?: 0L) > now.value
+                    else -> FocusLogic.categorizeApp(entry.pkg, entry.label) == selectedCategory
+                }
+            }
             .sortedBy { it.pkg !in initiallyBlocked }
     }
 
@@ -109,6 +125,36 @@ fun AppsScreen(state: FocusUiState, now: State<Long>, apps: List<AppEntry>?) {
         }
 
         item {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat) }
+                    )
+                }
+            }
+        }
+
+        if (state.remoteBlockedWebsites.isNotEmpty() || state.remoteTimedBlocks.keys.any { it.startsWith("web:") }) {
+            item {
+                val allWebs = (state.remoteBlockedWebsites + state.remoteTimedBlocks.keys.filter { it.startsWith("web:") }.map { it.removePrefix("web:") }).distinct().sorted()
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Server-Blocked Websites (${allWebs.size})", style = MaterialTheme.typography.labelLarge)
+                        Text(allWebs.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        item {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -153,15 +199,24 @@ fun AppsScreen(state: FocusUiState, now: State<Long>, apps: List<AppEntry>?) {
                     }
                     else -> null
                 }
+                val cat = FocusLogic.categorizeApp(app.pkg, app.label)
+                val usedSec = usageByPkg[app.pkg] ?: 0
+                val usedLabel = if (usedSec >= 60) "${usedSec / 60}m today" else if (usedSec > 0) "${usedSec}s today" else "0m today"
+                val sysWarning = if (FocusLogic.isSystemPackage(app.pkg)) "System App • Dual-Auth Lock" else "$cat • $usedLabel"
+                val subLabel = remoteTag ?: sysWarning
                 AppRow(
                     app = app,
                     checked = checked,
                     canChange = !isRemote && !(checked && locked),
-                    remoteLabel = remoteTag,
+                    remoteLabel = subLabel,
                     onChange = { wantBlocked ->
-                        state.updateBlocked(
-                            if (wantBlocked) state.blocked + app.pkg else state.blocked - app.pkg
-                        )
+                        if (FocusLogic.isSystemPackage(app.pkg) && wantBlocked && !state.systemLockDeviceAuthorized) {
+                            Toast.makeText(context, "Enable 'Allow Server to Lock System Apps' in Settings first.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            state.updateBlocked(
+                                if (wantBlocked) state.blocked + app.pkg else state.blocked - app.pkg
+                            )
+                        }
                     }
                 )
             }

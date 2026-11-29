@@ -94,13 +94,14 @@ fun FocusGuardHome(resumeCount: Int) {
         apps = withContext(Dispatchers.Default) { loadApps(context) }
     }
 
-    // Periodically sync policies, remote lockdown commands, and telemetry while paired.
+    // Instruction-driven WebSocket push sync (battery-optimal: zero 5s HTTP polling loop).
     LaunchedEffect(state.deviceToken) {
         if (state.isPaired) {
-            while (true) {
-                state.syncNow()
-                delay(5000)
-            }
+            FocusPushSocket.setStateListener { state.refresh() }
+            FocusPushSocket.start(context.applicationContext)
+            state.syncNow()
+        } else {
+            FocusPushSocket.stop()
         }
     }
 

@@ -69,6 +69,11 @@
           <span class="btn-label-desktop">Sync</span>
         </button>
 
+        <button class="btn btn-outline btn-icon" id="btn-fresh-start" title="Clear All Old Stats & Policies for a Fresh Start"
+          onclick="window.resetServerFreshStart()" style="color: #fca5a5; border-color: rgba(239,68,68,0.35);">
+          <span>↺ Reset Stats</span>
+        </button>
+
         <button class="btn btn-primary" id="btn-open-pairing-modal" onclick="window.openPairingModal()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
@@ -322,6 +327,20 @@
         <!-- Smart Policy Recommendations Banner -->
         <div id="recommendations-strip" class="recommendations-strip" style="display: none;"></div>
 
+        <!-- Per-Device Screen-On Time & App Breakdown -->
+        <div class="panel-card" style="margin-bottom: 20px;" id="device-screentime-card">
+          <div class="panel-card-header" style="margin-bottom: 12px;">
+            <div>
+              <h2 class="panel-title">Device Screen-On Time & Top Apps</h2>
+              <p class="panel-subtitle">Realistic daily screen-on totals and per-app attention across every paired phone, browser, and Mac.</p>
+            </div>
+            <span class="kpi-badge badge-cyan" id="total-fleet-screentime-badge">Screen On: 0s</span>
+          </div>
+          <div class="device-screentime-grid" id="device-screentime-grid">
+            <div class="table-empty-row">Waiting for device screen-on telemetry...</div>
+          </div>
+        </div>
+
         <div class="panel-card">
           <div class="panel-card-header">
             <div>
@@ -409,17 +428,35 @@
           </div>
 
           <!-- Target Device Switcher: Local Mac Host OR Any Paired Device -->
-          <div class="filter-strip" style="margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <div class="filter-strip" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
             <div class="filter-chips" id="apps-device-selector">
               <button class="filter-chip active" onclick="window.selectAppDevice('LOCAL')">💻 This Mac (Host)</button>
             </div>
-            <div class="search-input-wrapper" style="min-width: 220px;">
-              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-              <input type="text" id="apps-search-input" placeholder="Search device apps or package..."
-                oninput="window.handleAppsSearch(this.value)">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span class="kpi-badge badge-blue" id="apps-screentime-pill" style="display: none;">Screen On: 0s</span>
+              <div class="search-input-wrapper" style="min-width: 220px;">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input type="text" id="apps-search-input" placeholder="Search device apps or package..."
+                  oninput="window.handleAppsSearch(this.value)">
+              </div>
+            </div>
+          </div>
+
+          <!-- Auto-Categorized App Type Filters -->
+          <div class="filter-strip" style="margin-bottom: 14px;">
+            <div class="filter-chips" id="apps-category-filters">
+              <button class="filter-chip active" data-appcat="ALL" onclick="window.applyAppsCategoryFilter('ALL')">All</button>
+              <button class="filter-chip" data-appcat="Social" onclick="window.applyAppsCategoryFilter('Social')">Social</button>
+              <button class="filter-chip" data-appcat="Video" onclick="window.applyAppsCategoryFilter('Video')">Video</button>
+              <button class="filter-chip" data-appcat="Games" onclick="window.applyAppsCategoryFilter('Games')">Games</button>
+              <button class="filter-chip" data-appcat="Messaging" onclick="window.applyAppsCategoryFilter('Messaging')">Messaging</button>
+              <button class="filter-chip" data-appcat="Browser" onclick="window.applyAppsCategoryFilter('Browser')">Browser</button>
+              <button class="filter-chip" data-appcat="Productivity" onclick="window.applyAppsCategoryFilter('Productivity')">Productivity</button>
+              <button class="filter-chip" data-appcat="System" onclick="window.applyAppsCategoryFilter('System')">System</button>
+              <button class="filter-chip" data-appcat="BLOCKED" onclick="window.applyAppsCategoryFilter('BLOCKED')">Blocked</button>
             </div>
           </div>
 

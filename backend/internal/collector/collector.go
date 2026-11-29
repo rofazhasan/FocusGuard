@@ -3,10 +3,12 @@ package collector
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -148,13 +150,17 @@ func (c *ActivityCollector) sampleAndRecord(now time.Time) {
 		// Update host device active_target & last_seen_at
 		_, _ = c.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = CURRENT_TIMESTAMP, status = 'ACTIVE', active_target = $1 WHERE id = $2`, target, deviceID.String())
 
+		normTarget := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(target)), "www.")
 		upsertQ := `INSERT INTO usage_aggregates (id, user_id, device_id, target_value, date, total_duration_seconds, updated_at)
 		            VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
 		            ON CONFLICT (user_id, device_id, target_value, date)
-		            DO UPDATE SET total_duration_seconds = usage_aggregates.total_duration_seconds + EXCLUDED.total_duration_seconds,
+		            DO UPDATE SET total_duration_seconds = CASE
+		                WHEN usage_aggregates.total_duration_seconds + EXCLUDED.total_duration_seconds > 86400 THEN 86400
+		                ELSE usage_aggregates.total_duration_seconds + EXCLUDED.total_duration_seconds
+		            END,
 		                           updated_at = CURRENT_TIMESTAMP`
 		recordID := uuid.New().String()
-		_, err := c.db.ExecContext(ctx, upsertQ, recordID, userID.String(), deviceID.String(), target, todayStr, elapsed)
+		_, err := c.db.ExecContext(ctx, upsertQ, recordID, userID.String(), deviceID.String(), normTarget, todayStr, elapsed)
 		if err != nil {
 			logger.Error("Collector error updating aggregate", "error", err)
 		}
@@ -231,6 +237,75 @@ func (c *ActivityCollector) detectFrontmostApp() string {
 	return strings.TrimSpace(string(outApp))
 }
 
+// detectChromeFocusGuardExtensionStatus inspects real macOS browser profiles on disk so sleeping MV3 workers never cause false kills,
+// and genuinely deleted/disabled extensions ARE caught immediately.
+func detectChromeFocusGuardExtensionStatus(appName string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "UNKNOWN"
+	}
+	var baseDir string
+	switch appName {
+	case "Google Chrome":
+		baseDir = filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	case "Brave Browser":
+		baseDir = filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser")
+	case "Microsoft Edge":
+		baseDir = filepath.Join(home, "Library", "Application Support", "Microsoft Edge")
+	case "Arc":
+		baseDir = filepath.Join(home, "Library", "Application Support", "Arc", "User Data")
+	case "Chromium":
+		baseDir = filepath.Join(home, "Library", "Application Support", "Chromium")
+	default:
+		return "UNKNOWN"
+	}
+
+	prefFiles, _ := filepath.Glob(filepath.Join(baseDir, "*", "Preferences"))
+	if len(prefFiles) == 0 {
+		return "UNKNOWN"
+	}
+
+	foundAnyProfile := false
+	foundDisabled := false
+	for _, pf := range prefFiles {
+		data, readErr := os.ReadFile(pf)
+		if readErr != nil {
+			continue
+		}
+		foundAnyProfile = true
+		var parsed map[string]interface{}
+		if json.Unmarshal(data, &parsed) != nil {
+			continue
+		}
+		exts, _ := parsed["extensions"].(map[string]interface{})
+		settings, _ := exts["settings"].(map[string]interface{})
+		for _, rawEntry := range settings {
+			entry, ok := rawEntry.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			manifest, _ := entry["manifest"].(map[string]interface{})
+			name, _ := manifest["name"].(string)
+			path, _ := entry["path"].(string)
+			if strings.Contains(strings.ToLower(name), "focusguard") || strings.Contains(strings.ToLower(path), "focusguard") {
+				stateVal, hasState := entry["state"].(float64)
+				if !hasState || int(stateVal) == 1 {
+					return "ENABLED"
+				}
+				foundDisabled = true
+			}
+		}
+	}
+
+	if foundDisabled {
+		return "DISABLED"
+	}
+	if foundAnyProfile {
+		return "MISSING"
+	}
+	return "UNKNOWN"
+}
+
 func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time, userID uuid.UUID) {
 	isBrowser := appName == "Google Chrome" || appName == "Chromium" || appName == "Brave Browser" || appName == "Microsoft Edge" || appName == "Arc"
 	if !isBrowser {
@@ -241,102 +316,83 @@ func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time
 	c.activeBrowserName = appName
 	c.mu.Unlock()
 
-	// Check if the user has an active extension enrolled within this session
-	if c.db != nil {
-		var count int
-		recentCutoff := now.UTC().Add(-10 * time.Minute)
-		err := c.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE user_id = $1 AND status != 'REVOKED' AND last_seen_at >= $2 AND (platform = 'BROWSER_EXTENSION' OR platform = 'WEB_EXTENSION' OR client_type = 'EXTENSION')`, userID.String(), recentCutoff).Scan(&count)
-		if err == nil && count == 0 {
-			// No extension actively connected yet; suppress missing-extension alarm.
-			return
-		}
-	}
-
-	// Check if extension is active (allow up to 95s for Chrome MV3 30s service-worker sleep/alarm cycles)
-	isExtActive := false
-	if c.wsHub != nil {
-		isExtActive = c.wsHub.IsExtensionActive(userID, 95*time.Second)
-	}
-
-	if isExtActive {
-		// Extension is active & healthy
+	diskStatus := detectChromeFocusGuardExtensionStatus(appName)
+	if diskStatus == "ENABLED" {
 		c.mu.Lock()
 		wasInGrace := c.browserGraceActive
 		c.browserGraceActive = false
 		c.gracePeriodStartedAt = time.Time{}
 		c.mu.Unlock()
-
 		if wasInGrace && c.wsHub != nil {
 			c.wsHub.BroadcastToUser(userID, events.EventMessage{
 				Event: "EXTENSION_RESTORED",
 				Payload: map[string]interface{}{
 					"status":  "HEALTHY",
-					"message": "FocusGuard extension heartbeat verified. Normal browsing resumed.",
+					"message": "FocusGuard extension verified on " + appName + ".",
 				},
 			})
-			if c.db != nil {
-				_, _ = c.db.Exec(`INSERT INTO audit_logs (id, user_id, action, details, timestamp)
-				                  VALUES ($1, $2, 'EXTENSION_RESTORED', 'FocusGuard Extension heartbeat verified. Normal browsing resumed.', CURRENT_TIMESTAMP)`,
-					uuid.New().String(), userID.String())
-			}
 		}
 		return
 	}
 
-	// Extension is missing / deleted while browser is running
+	// Only treat MISSING/DISABLED as tampering if this user actually enrolled an extension device before
+	hasEnrolledExt := false
+	if c.db != nil {
+		var count int
+		err := c.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE user_id = $1 AND status != 'REVOKED' AND (platform = 'WEB_EXTENSION' OR platform = 'BROWSER_EXTENSION' OR client_type = 'EXTENSION')`, userID.String()).Scan(&count)
+		if err == nil && count > 0 {
+			hasEnrolledExt = true
+		}
+	}
+	if !hasEnrolledExt || diskStatus == "UNKNOWN" {
+		return
+	}
+
+	// Confirmed DISABLED or DELETED from browser profile! Notify cleanly instead of blind force-quit.
 	c.mu.Lock()
 	if !c.browserGraceActive {
 		c.browserGraceActive = true
 		c.gracePeriodStartedAt = now
 		if c.db != nil {
 			_, _ = c.db.Exec(`INSERT INTO audit_logs (id, user_id, action, details, timestamp)
-			                  VALUES ($1, $2, 'EXTENSION_MISSING_WARNING', $3, CURRENT_TIMESTAMP)`,
-				uuid.New().String(), userID.String(), fmt.Sprintf("FocusGuard Extension missing while %s is active. 60-second grace period initiated.", appName))
+			                  VALUES ($1, $2, 'EXTENSION_TAMPER_DETECTED', $3, CURRENT_TIMESTAMP)`,
+				uuid.New().String(), userID.String(), fmt.Sprintf("FocusGuard Extension is %s in %s profile.", diskStatus, appName))
 		}
 	}
 	graceStart := c.gracePeriodStartedAt
 	c.mu.Unlock()
 
-	elapsedGrace := int(now.Sub(graceStart).Seconds())
-	remainingSec := 60 - elapsedGrace
-
+	remainingSec := 60 - int(now.Sub(graceStart).Seconds())
 	if remainingSec > 0 {
-		// Broadcast countdown tick (60s -> 0s)
 		if c.wsHub != nil {
 			c.wsHub.BroadcastToUser(userID, events.EventMessage{
 				Event: "EXTENSION_GRACE_TICK",
 				Payload: map[string]interface{}{
 					"browserName":      appName,
 					"remainingSeconds": remainingSec,
-					"warning":          fmt.Sprintf("FocusGuard Extension is missing! You have %d seconds to install or enable the extension before %s is force-closed.", remainingSec, appName),
+					"status":           diskStatus,
+					"warning":          fmt.Sprintf("FocusGuard Extension %s in %s! Re-enable or reinstall it (%ds).", strings.ToLower(diskStatus), appName, remainingSec),
 				},
 			})
 		}
 	} else {
-		// 1 minute expired without extension! Force terminate the browser!
-		logger.Warn("Extension 60s grace period expired! Force-closing browser", "appName", appName)
-		c.forceTerminateBrowser(appName)
-
-		c.mu.Lock()
-		c.browserGraceActive = false
-		c.gracePeriodStartedAt = time.Time{}
-		c.mu.Unlock()
-
+		// Only terminate browser if explicitly opted in via ENFORCE_HARD_BROWSER_KILL=true
+		if os.Getenv("ENFORCE_HARD_BROWSER_KILL") == "true" {
+			c.forceTerminateBrowser(appName)
+		}
 		if c.wsHub != nil {
 			c.wsHub.BroadcastToUser(userID, events.EventMessage{
-				Event: "BROWSER_TERMINATED",
+				Event: "EXTENSION_MISSING_ALERT",
 				Payload: map[string]interface{}{
 					"browserName": appName,
-					"reason":      "FocusGuard Extension was deleted or disabled. 60-second grace period expired.",
+					"status":      diskStatus,
+					"reason":      fmt.Sprintf("FocusGuard Extension is %s in %s profile.", strings.ToLower(diskStatus), appName),
 				},
 			})
 		}
-
-		if c.db != nil {
-			_, _ = c.db.Exec(`INSERT INTO audit_logs (id, user_id, action, details, timestamp)
-			                  VALUES ($1, $2, 'BROWSER_FORCE_TERMINATED', $3, CURRENT_TIMESTAMP)`,
-				uuid.New().String(), userID.String(), fmt.Sprintf("%s was force-closed because FocusGuard Extension was not installed within 1 minute.", appName))
-		}
+		c.mu.Lock()
+		c.gracePeriodStartedAt = now
+		c.mu.Unlock()
 	}
 }
 

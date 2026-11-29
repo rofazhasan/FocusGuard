@@ -166,30 +166,21 @@ func main() {
 		                VALUES ($1, $2, 'Google Chrome Extension', 'WEB_EXTENSION', 'EXTENSION', $3, '1.0.0', 'MANAGED', 1, 'ACTIVE', 'PROTECTED', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		                ON CONFLICT (id) DO NOTHING`, extDeviceID, defaultUserID.String(), osVer)
 
-		// Seed Initial Production Attention Policies
-		var polCount int
-		_ = db.QueryRow(`SELECT COUNT(*) FROM policies WHERE user_id = $1`, defaultUserID.String()).Scan(&polCount)
-		if polCount == 0 {
-			pol1ID := "00000000-0000-0000-0000-000000000010"
-			_, _ = db.Exec(`INSERT INTO policies (id, user_id, name, limit_seconds, period, timezone, enforcement_mode, is_enabled, version, created_at, updated_at)
-			                VALUES ($1, $2, 'Social & Video Attention Budget', 1800, 'DAILY', 'UTC', 'BLOCK', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-				pol1ID, defaultUserID.String())
+		// Optional initial policies ONLY if explicitly requested via FG_SEED_DEFAULTS=true (clean slate by default)
+		if os.Getenv("FG_SEED_DEFAULTS") == "true" {
+			var polCount int
+			_ = db.QueryRow(`SELECT COUNT(*) FROM policies WHERE user_id = $1`, defaultUserID.String()).Scan(&polCount)
+			if polCount == 0 {
+				pol1ID := "00000000-0000-0000-0000-000000000010"
+				_, _ = db.Exec(`INSERT INTO policies (id, user_id, name, limit_seconds, period, timezone, enforcement_mode, is_enabled, version, created_at, updated_at)
+				                VALUES ($1, $2, 'Social & Video Attention Budget', 1800, 'DAILY', 'UTC', 'BLOCK', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+					pol1ID, defaultUserID.String())
 
-			targets1 := []string{"youtube.com", "instagram.com", "reddit.com", "tiktok.com", "facebook.com", "x.com"}
-			for _, t := range targets1 {
-				_, _ = db.Exec(`INSERT INTO policy_targets (id, policy_id, target_type, target_value)
-				                VALUES ($1, $2, 'WEBSITE', $3)`, uuid.New().String(), pol1ID, t)
-			}
-
-			pol2ID := "00000000-0000-0000-0000-000000000020"
-			_, _ = db.Exec(`INSERT INTO policies (id, user_id, name, limit_seconds, period, timezone, enforcement_mode, is_enabled, version, created_at, updated_at)
-			                VALUES ($1, $2, 'Gaming & Distraction Cap', 1200, 'DAILY', 'UTC', 'BLOCK', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-				pol2ID, defaultUserID.String())
-
-			targets2 := []string{"twitch.tv", "discord.com", "steampowered.com", "roblox.com"}
-			for _, t := range targets2 {
-				_, _ = db.Exec(`INSERT INTO policy_targets (id, policy_id, target_type, target_value)
-				                VALUES ($1, $2, 'WEBSITE', $3)`, uuid.New().String(), pol2ID, t)
+				targets1 := []string{"youtube.com", "instagram.com", "reddit.com", "tiktok.com", "facebook.com", "x.com"}
+				for _, t := range targets1 {
+					_, _ = db.Exec(`INSERT INTO policy_targets (id, policy_id, target_type, target_value)
+					                VALUES ($1, $2, 'WEBSITE', $3)`, uuid.New().String(), pol1ID, t)
+				}
 			}
 		}
 	}
@@ -298,8 +289,45 @@ func main() {
 		r.Patch("/api/v1/devices/{id}", devicesHandler.UpdateDevice)
 		r.Post("/api/v1/devices/{id}/revoke", devicesHandler.RevokeDevice)
 		r.Get("/api/v1/devices/{id}/apps", devicesHandler.GetDeviceApps)
+		r.Post("/api/v1/devices/{id}/sync", devicesHandler.SyncDeviceNow)
 		r.Post("/api/v1/devices/{id}/apps/block", devicesHandler.BlockDeviceApp)
 		r.Post("/api/v1/devices/{id}/apps/unblock", devicesHandler.UnblockDeviceApp)
+		r.Post("/api/v1/system/reset", func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := middleware.GetUserClaims(r.Context())
+			if !ok {
+				http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				WipeDevices bool `json:"wipeDevices"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if db != nil {
+				uid := claims.UserID.String()
+				_, _ = db.Exec(`DELETE FROM policy_assignments WHERE policy_id IN (SELECT id FROM policies WHERE user_id = $1)`, uid)
+				_, _ = db.Exec(`DELETE FROM policy_targets WHERE policy_id IN (SELECT id FROM policies WHERE user_id = $1)`, uid)
+				_, _ = db.Exec(`DELETE FROM policies WHERE user_id = $1`, uid)
+				_, _ = db.Exec(`DELETE FROM usage_aggregates WHERE user_id = $1`, uid)
+				_, _ = db.Exec(`DELETE FROM processed_usage_deltas`)
+				_, _ = db.Exec(`DELETE FROM sync_idempotency_records`)
+				_, _ = db.Exec(`DELETE FROM blocked_events WHERE user_id = $1`, uid)
+				_, _ = db.Exec(`DELETE FROM focus_sessions WHERE user_id = $1`, uid)
+				_, _ = db.Exec(`DELETE FROM time_extension_requests WHERE user_id = $1`, uid)
+				_, _ = db.Exec(`DELETE FROM remote_commands WHERE issued_by = $1`, uid)
+				_, _ = db.Exec(`DELETE FROM audit_logs WHERE user_id = $1`, uid)
+				if body.WipeDevices {
+					_, _ = db.Exec(`DELETE FROM devices WHERE user_id = $1 AND role != 'OWNER'`, uid)
+				} else {
+					_, _ = db.Exec(`UPDATE devices SET protection_state = 'PROTECTED', policy_version = policy_version + 1 WHERE user_id = $1`, uid)
+				}
+			}
+			wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+				Event:   "POLICY_UPDATED",
+				Payload: map[string]interface{}{"reason": "SYSTEM_CLEAN_RESET"},
+			})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"message":"Server state cleared for a clean new start"}`))
+		})
 
 		// Pairing Management (Owner)
 		r.Post("/api/v1/pairing/sessions", pairingHandler.CreateSession)

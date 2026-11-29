@@ -36,6 +36,7 @@ const state = {
   selectedAppDeviceId: "LOCAL",
   selectedDeviceAppsPayload: null,
   appsSearchQuery: "",
+  appsCategoryFilter: "ALL",
   devices: [],
   policies: [],
   pendingPairings: [],
@@ -488,9 +489,47 @@ async function refreshSilent() {
 }
 
 window.triggerFleetSync = async function () {
-  showToast("Synchronizing all fleet devices, apps, and policies...", "info");
+  showToast("Issuing sync instruction to fleet devices...", "info");
+  if (state.selectedAppDeviceId && state.selectedAppDeviceId !== "LOCAL") {
+    await apiFetch(`/devices/${state.selectedAppDeviceId}/sync`, { method: "POST" }).catch(() => { });
+  }
   await refreshAllData();
   showToast("Fleet telemetry synchronized!", "success");
+};
+
+window.syncDeviceNow = async function (deviceId) {
+  const res = await apiFetch(`/devices/${deviceId}/sync`, { method: "POST" }).catch(() => null);
+  if (res && res.ok) {
+    showToast("⚡ Sent SYNC_NOW instruction to device", "success");
+    setTimeout(() => Promise.all([fetchDevices(true), fetchDailyAnalytics(true), fetchPairedDeviceApps(deviceId, true)]), 900);
+  }
+};
+
+window.resetServerFreshStart = async function () {
+  const confirmed = confirm(
+    "Reset all server usage stats, blocked events, policies, and audit logs for a clean fresh start?\n\nPress OK to proceed."
+  );
+  if (!confirmed) return;
+  const wipeDevices = confirm("Also unpair all non-host devices so you start completely from scratch?");
+  try {
+    const res = await apiFetch("/system/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ wipeDevices })
+    });
+    if (res.ok) {
+      if (wipeDevices) {
+        state.selectedAppDeviceId = "LOCAL";
+        state.selectedDeviceAppsPayload = null;
+      }
+      await refreshAllData();
+      showToast("✨ Clean slate reset complete! Stats and policies reset to zero.", "success");
+    } else {
+      showToast("Failed resetting server data", "alert");
+    }
+  } catch (_) {
+    showToast("Network error during reset", "alert");
+  }
 };
 
 // ============================================================================
@@ -1030,6 +1069,80 @@ function renderKPICards() {
         : (d.attentionScore.overallScore >= 60 ? "kpi-badge badge-purple" : "kpi-badge badge-red");
     }
   }
+
+  renderDeviceScreenTimesGrid(d.deviceScreenTimes || []);
+}
+
+function renderAppIconHtml(app, sizePx = 38) {
+  const rawIcon = typeof app?.icon === "string" ? app.icon.trim() : "";
+  const label = String(app?.name || app?.appName || app?.target || "A");
+  const initial = escapeHtml(label.charAt(0).toUpperCase() || "A");
+  if (rawIcon.startsWith("data:image/")) {
+    return `<img class="app-icon-img" style="width:${sizePx}px;height:${sizePx}px;" src="${escapeAttr(rawIcon)}" alt="${escapeAttr(label)}" />`;
+  }
+  return `<div class="app-icon-fallback" style="width:${sizePx}px;height:${sizePx}px;">${initial}</div>`;
+}
+
+function formatDurationCompact(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return `${h}h ${m}m`;
+  }
+  if (s >= 60) return `${Math.floor(s / 60)}m`;
+  return `${s}s`;
+}
+
+function renderDeviceScreenTimesGrid(deviceList) {
+  const grid = document.getElementById("device-screentime-grid");
+  const totalBadge = document.getElementById("total-fleet-screentime-badge");
+  if (!grid) return;
+
+  const list = Array.isArray(deviceList) ? deviceList : [];
+  const fleetTotalSec = list.reduce((acc, d) => acc + (Number(d.screenOnSeconds) || 0), 0);
+  if (totalBadge) totalBadge.textContent = `Fleet Screen On: ${formatDurationCompact(fleetTotalSec)}`;
+
+  if (list.length === 0) {
+    grid.innerHTML = `<div class="table-empty-row">No device activity recorded today yet.</div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map(dev => {
+    const platIcon = dev.platform?.includes("EXTENSION") || dev.platform === "BROWSER" ? "🌐" : (dev.platform === "ANDROID" ? "📱" : "💻");
+    const online = dev.status === "ACTIVE" || dev.status === "ONLINE";
+    const apps = Array.isArray(dev.topApps) ? dev.topApps.slice(0, 4) : [];
+    const safeId = escapeAttr(dev.deviceId || "");
+
+    return `
+      <div class="screentime-device-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-size:14px;font-weight:700;color:var(--text-main);">${platIcon} ${escapeHtml(dev.deviceName || "Device")}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(dev.platform || "DEVICE")} • Active: ${escapeHtml(dev.activeTarget || "Standby")}</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            <div style="font-size:16px;font-weight:800;color:var(--accent-cyan);font-family:var(--font-mono);">${escapeHtml(dev.screenOnFormatted || "0s")}</div>
+            <span class="kpi-badge ${online ? "badge-green" : "badge-yellow"}" style="font-size:10px;">${online ? "LIVE" : "IDLE"}</span>
+          </div>
+        </div>
+        ${apps.length > 0 ? `
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${apps.map(a => `
+              <div class="screentime-app-row">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  ${renderAppIconHtml(a, 24)}
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(a.appName || "App")}</span>
+                </div>
+                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(a.totalSeconds))}</span>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div style="font-size:12px;color:var(--text-muted);">No app screen time recorded yet today.</div>`}
+        ${safeId ? `<button class="btn btn-xs btn-outline" style="margin-top:auto;" onclick="window.inspectDeviceApps('${safeId}')">Manage Apps & Shield</button>` : ""}
+      </div>
+    `;
+  }).join("");
 }
 
 // ============================================================================
@@ -1094,6 +1207,32 @@ window.handleAppsSearch = function (val) {
   renderRunningAppsGrid();
 };
 
+window.applyAppsCategoryFilter = function (cat) {
+  state.appsCategoryFilter = cat || "ALL";
+  document.querySelectorAll("#apps-category-filters .filter-chip").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-appcat") === state.appsCategoryFilter);
+  });
+  renderRunningAppsGrid();
+};
+
+function matchesAppFilters(app, q, cat) {
+  if (cat && cat !== "ALL") {
+    if (cat === "BLOCKED") {
+      if (!app.isBlocked && !app.policyId) return false;
+    } else if (cat === "System") {
+      const c = String(app.category || "").toLowerCase();
+      if (!app.isSystemApp && !app.isProtected && !c.includes("system") && !c.includes("ide")) return false;
+    } else {
+      const c = String(app.category || "").toLowerCase();
+      if (!c.includes(cat.toLowerCase())) return false;
+    }
+  }
+  if (!q) return true;
+  return (app.name || "").toLowerCase().includes(q)
+    || (app.target || "").toLowerCase().includes(q)
+    || (app.category || "").toLowerCase().includes(q);
+}
+
 window.selectAppDevice = async function (deviceId) {
   state.selectedAppDeviceId = deviceId || "LOCAL";
   renderAppsDeviceSelector();
@@ -1147,26 +1286,34 @@ window.fetchRunningApps = fetchRunningApps;
 function renderRunningAppsGrid() {
   const grid = document.getElementById("running-apps-grid");
   const badge = document.getElementById("tab-apps-count");
+  const screenOnPill = document.getElementById("apps-screentime-pill");
   renderAppsDeviceSelector();
   if (!grid) return;
 
   const q = state.appsSearchQuery || "";
+  const cat = state.appsCategoryFilter || "ALL";
 
   // Paired Remote Device Mode (Android Phone, Extension, Companion)
   if (state.selectedAppDeviceId && state.selectedAppDeviceId !== "LOCAL") {
     const data = state.selectedDeviceAppsPayload;
+    const devMeta = (state.devices || []).find(d => d.id === state.selectedAppDeviceId);
+    if (screenOnPill) {
+      const sec = devMeta?.screenOnSeconds ?? data?.screenOnSeconds ?? 0;
+      const fmt = devMeta?.screenOnFormatted || formatDurationCompact(sec);
+      screenOnPill.style.display = "inline-flex";
+      screenOnPill.textContent = `Screen On: ${fmt}`;
+    }
+
     const allApps = data?.apps || [];
-    const filtered = q
-      ? allApps.filter(a => (a.name || "").toLowerCase().includes(q) || (a.target || "").toLowerCase().includes(q))
-      : allApps;
+    const filtered = allApps.filter(a => matchesAppFilters(a, q, cat));
     if (badge) badge.textContent = allApps.length;
 
     if (allApps.length === 0) {
-      grid.innerHTML = `<div class="table-empty-row">Waiting for <strong>${escapeHtml(data?.deviceName || "paired device")}</strong> to sync installed apps & foreground activity (happens automatically every 5s while paired).</div>`;
+      grid.innerHTML = `<div class="table-empty-row">Waiting for <strong>${escapeHtml(data?.deviceName || "paired device")}</strong> to sync installed apps & activity (press <strong>↻ Refresh Apps</strong> to wake & sync via push).</div>`;
       return;
     }
     if (filtered.length === 0) {
-      grid.innerHTML = `<div class="table-empty-row">No apps on ${escapeHtml(data?.deviceName || "device")} match "${escapeHtml(q)}".</div>`;
+      grid.innerHTML = `<div class="table-empty-row">No apps on ${escapeHtml(data?.deviceName || "device")} match the current filter.</div>`;
       return;
     }
 
@@ -1175,6 +1322,7 @@ function renderRunningAppsGrid() {
       const safeTarget = escapeAttr(app.target);
       const safeName = escapeAttr(app.name);
       const safeType = escapeAttr(app.targetType || "APP");
+      const isSystem = Boolean(app.isSystemApp);
       let badgeHtml = `<span class="kpi-badge badge-blue">INSTALLED</span>`;
       const nowMs = Date.now();
       const isTimed = app.expiresAtMs && app.expiresAtMs > nowMs;
@@ -1185,11 +1333,11 @@ function renderRunningAppsGrid() {
         badgeHtml = `<span class="kpi-badge badge-red">${app.limitSeconds > 0 ? `CAP ${Math.round(app.limitSeconds / 60)}m` : "🔒 BLOCKED FOREVER"}</span>`;
       } else if (app.isForeground) {
         badgeHtml = `<span class="kpi-badge badge-green">● USING NOW</span>`;
+      } else if (isSystem) {
+        badgeHtml = `<span class="kpi-badge badge-purple">🔐 SYSTEM</span>`;
       }
 
-      const timeStr = app.usedSeconds > 0
-        ? (app.usedSeconds >= 60 ? `${Math.round(app.usedSeconds / 60)}m` : `${app.usedSeconds}s`)
-        : "0m";
+      const timeStr = formatDurationCompact(app.usedSeconds || 0);
 
       const ruleText = app.policyName
         ? (isTimed
@@ -1200,10 +1348,13 @@ function renderRunningAppsGrid() {
       return `
         <div class="app-control-card ${app.isBlocked ? "app-card-blocked" : ""}">
           <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
-            <div style="min-width: 0;">
-              <div style="font-size: 14px; font-weight: 700; color: var(--text-main);">${escapeHtml(app.name)}</div>
-              <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis;">${escapeHtml(app.target)}</div>
-              <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(app.category || "Device App")} • Today: <strong style="color: var(--accent-cyan);">${timeStr}</strong></div>
+            <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+              ${renderAppIconHtml(app, 38)}
+              <div style="min-width: 0;">
+                <div style="font-size: 14px; font-weight: 700; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(app.name)}</div>
+                <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(app.target)}</div>
+                <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(app.category || "Device App")} • Today: <strong style="color: var(--accent-cyan);">${timeStr}</strong></div>
+              </div>
             </div>
             ${badgeHtml}
           </div>
@@ -1213,9 +1364,9 @@ function renderRunningAppsGrid() {
           <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border-subtle);">
             ${app.isBlocked || app.policyId
           ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}')">🔓 Unlock</button>`
-          : `<button class="btn btn-xs btn-danger" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 0)">🚫 Block Forever</button>
-             <button class="btn btn-xs btn-secondary" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 30)">⏱ Timer 30m</button>
-             <button class="btn btn-xs btn-outline" onclick="window.promptPairedDeviceTimer('${devId}', '${safeTarget}', '${safeName}', '${safeType}')">⏱ Custom</button>`
+          : `<button class="btn btn-xs btn-danger" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 0, ${isSystem})">🚫 Block Forever</button>
+             <button class="btn btn-xs btn-secondary" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 30, ${isSystem})">⏱ Timer 30m</button>
+             <button class="btn btn-xs btn-outline" onclick="window.promptPairedDeviceTimer('${devId}', '${safeTarget}', '${safeName}', '${safeType}', ${isSystem})">⏱ Custom</button>`
         }
           </div>
         </div>
@@ -1225,9 +1376,16 @@ function renderRunningAppsGrid() {
   }
 
   // Local Host Mac Apps Mode
-  const hostList = q
-    ? state.runningApps.filter(a => (a.name || "").toLowerCase().includes(q) || (a.category || "").toLowerCase().includes(q))
-    : state.runningApps;
+  if (screenOnPill) {
+    const hostDev = (state.devices || []).find(d => d.role === "OWNER" && d.platform === "MACOS");
+    if (hostDev) {
+      screenOnPill.style.display = "inline-flex";
+      screenOnPill.textContent = `Mac Active: ${hostDev.screenOnFormatted || formatDurationCompact(hostDev.screenOnSeconds || 0)}`;
+    } else {
+      screenOnPill.style.display = "none";
+    }
+  }
+  const hostList = (state.runningApps || []).filter(a => matchesAppFilters(a, q, cat));
   if (badge) badge.textContent = state.runningApps.length;
 
   if (hostList.length === 0) {
@@ -1245,9 +1403,12 @@ function renderRunningAppsGrid() {
     return `
       <div class="app-control-card ${app.isBlocked ? "app-card-blocked" : ""}">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
-          <div>
-            <div style="font-size: 14px; font-weight: 700; color: var(--text-main);">${escapeHtml(app.name)}</div>
-            <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(app.category)} • Active today: <strong style="font-family: var(--font-mono); color: var(--accent-cyan);">${app.formattedTime}</strong></div>
+          <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+            ${renderAppIconHtml(app, 38)}
+            <div style="min-width: 0;">
+              <div style="font-size: 14px; font-weight: 700; color: var(--text-main);">${escapeHtml(app.name)}</div>
+              <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(app.category)} • Active today: <strong style="font-family: var(--font-mono); color: var(--accent-cyan);">${app.formattedTime}</strong></div>
+            </div>
           </div>
           ${badgeHtml}
         </div>
@@ -1365,22 +1526,31 @@ window.createAppShieldPolicy = async function (appName, minutes) {
   }
 };
 
-window.blockPairedDeviceApp = async function (deviceId, targetValue, appName, targetType = "APP", limitSeconds = 0, durationMinutes = 0) {
+window.blockPairedDeviceApp = async function (deviceId, targetValue, appName, targetType = "APP", limitSeconds = 0, durationMinutes = 0, isSystemApp = false) {
+  let lockSystemApps = false;
+  if (isSystemApp) {
+    const ok = confirm(
+      `⚠️ "${appName || targetValue}" is a core Android System app.\n\nLocking it requires DUAL AUTHORIZATION:\n1. You confirm here on Server\n2. Device Settings -> "Allow Server to Lock System Apps" must be enabled.\n\nAuthorize locking this system app?`
+    );
+    if (!ok) return;
+    lockSystemApps = true;
+  }
   const res = await apiFetch(`/devices/${deviceId}/apps/block`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ targetValue, targetType, appName, limitSeconds, durationMinutes })
+    body: JSON.stringify({ targetValue, targetType, appName, limitSeconds, durationMinutes, lockSystemApps })
   });
   if (res.ok) {
     const modeLabel = durationMinutes > 0 ? `Blocked '${appName || targetValue}' for ${durationMinutes}m` : (limitSeconds === 0 ? `Blocked '${appName || targetValue}' indefinitely` : `Capped '${appName || targetValue}'`);
     showToast(`🛡️ ${modeLabel} (device notified)!`, "success");
     await Promise.all([fetchPairedDeviceApps(deviceId, true), fetchPolicies(), fetchDevices(true)]);
   } else {
-    showToast("Failed blocking app/website on paired device", "alert");
+    const err = await res.json().catch(() => ({}));
+    showToast(err.error || "Failed blocking app/website on paired device", "alert");
   }
 };
 
-window.promptPairedDeviceTimer = async function (deviceId, targetValue, appName, targetType = "APP") {
+window.promptPairedDeviceTimer = async function (deviceId, targetValue, appName, targetType = "APP", isSystemApp = false) {
   const raw = prompt(`Block '${appName || targetValue}' for how many minutes?`, "30");
   if (!raw) return;
   const mins = parseInt(raw.trim(), 10);
@@ -1388,7 +1558,7 @@ window.promptPairedDeviceTimer = async function (deviceId, targetValue, appName,
     showToast("Enter between 1 and 720 minutes", "alert");
     return;
   }
-  await window.blockPairedDeviceApp(deviceId, targetValue, appName, targetType, 0, mins);
+  await window.blockPairedDeviceApp(deviceId, targetValue, appName, targetType, 0, mins, isSystemApp);
 };
 
 window.unblockPairedDeviceApp = async function (deviceId, targetValue, appName) {
@@ -1519,12 +1689,13 @@ function renderDevicesGrid() {
 
         <div class="device-keys-box">
           <div>Using Now: <strong style="color: #fff;">${escapeHtml(dev.activeTarget || "Standby / Protected")}</strong></div>
+          <div>Screen On Today: <strong style="color: var(--accent-cyan); font-family: var(--font-mono);">${escapeHtml(dev.screenOnFormatted || formatDurationCompact(dev.screenOnSeconds || 0))}</strong> • System Lock: <strong style="color: ${dev.systemLockAuthorized ? "#fca5a5" : "#a7f3d0"};">${dev.systemLockAuthorized ? "Dual-Auth Ready" : "Protected"}</strong></div>
           <div>State: <strong style="color: ${isLocked ? "#f87171" : "var(--accent-emerald)"};">${escapeHtml(dev.protectionState || "PROTECTED")}</strong> • Policy v${dev.policyVersion || 1}${(dev.healthMetadata?.installedApps?.length) ? ` • ${dev.healthMetadata.installedApps.length} apps` : ""}</div>
-          <div style="opacity: 0.7;">Node ID: ${escapeHtml(String(dev.id).substring(0, 18))}…</div>
         </div>
 
         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
           <button class="btn btn-xs btn-primary" onclick="window.inspectDeviceApps('${safeId}')">📱 See & Block Apps</button>
+          <button class="btn btn-xs btn-outline" onclick="window.syncDeviceNow('${safeId}')" title="Wake device & request telemetry sync">↻ Sync</button>
           ${isLocked
         ? `<button class="btn btn-xs btn-outline-success" onclick="window.dispatchDeviceCommand('${safeId}', 'UNLOCK_DEVICE')">🔓 Unlock</button>`
         : `<button class="btn btn-xs btn-danger" onclick="window.dispatchDeviceCommand('${safeId}', 'LOCKDOWN_DEVICE')">🚨 Lockdown</button>`

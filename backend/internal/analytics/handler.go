@@ -113,35 +113,68 @@ func isWebsiteTarget(target string) bool {
 	return false
 }
 
-func categorizeTarget(target string) (category string, isDistraction bool) {
-	t := strings.ToLower(target)
-	if strings.Contains(t, "youtube") || strings.Contains(t, "reddit") ||
-		strings.Contains(t, "netflix") || strings.Contains(t, "twitter") ||
-		strings.Contains(t, "x.com") || strings.Contains(t, "instagram") ||
-		strings.Contains(t, "tiktok") || strings.Contains(t, "facebook") ||
-		strings.Contains(t, "messenger") || strings.Contains(t, "twitch") {
-		return "Social & Entertainment", true
+func maxSecondsPossibleToday() int {
+	now := time.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	elapsed := int(now.Sub(midnight).Seconds()) + 300
+	if elapsed < 300 {
+		elapsed = 300
 	}
-	if strings.Contains(t, "github") || strings.Contains(t, "gitlab") ||
+	if elapsed > 86400 {
+		elapsed = 86400
+	}
+	return elapsed
+}
+
+func categorizeTarget(target string) (category string, isDistraction bool) {
+	t := strings.ToLower(strings.TrimSpace(target))
+	switch {
+	case strings.Contains(t, "youtube") || strings.Contains(t, "netflix") ||
+		strings.Contains(t, "twitch") || strings.Contains(t, "vimeo") ||
+		strings.Contains(t, "tiktok") || strings.Contains(t, "musically") ||
+		strings.Contains(t, "spotify"):
+		return "Video & Streaming", true
+	case strings.Contains(t, "instagram") || strings.Contains(t, "facebook") ||
+		strings.Contains(t, "reddit") || strings.Contains(t, "twitter") ||
+		strings.Contains(t, "x.com") || strings.Contains(t, "snapchat") ||
+		strings.Contains(t, "pinterest") || strings.Contains(t, "linkedin"):
+		return "Social Media", true
+	case strings.Contains(t, "steam") || strings.Contains(t, "roblox") ||
+		strings.Contains(t, "epicgames") || strings.Contains(t, "minecraft") ||
+		strings.Contains(t, "pubg") || strings.Contains(t, "chess"):
+		return "Gaming", true
+	case strings.Contains(t, "whatsapp") || strings.Contains(t, "telegram") ||
+		strings.Contains(t, "discord") || strings.Contains(t, "messenger") ||
+		strings.Contains(t, "signal") || strings.Contains(t, "slack") ||
+		strings.Contains(t, "messages"):
+		return "Messaging", false
+	case strings.Contains(t, "chrome") || strings.Contains(t, "safari") ||
+		strings.Contains(t, "firefox") || strings.Contains(t, "brave") ||
+		strings.Contains(t, "edge") || strings.Contains(t, "opera") ||
+		strings.Contains(t, "sbrowser"):
+		return "Browser", false
+	case strings.Contains(t, "github") || strings.Contains(t, "gitlab") ||
 		strings.Contains(t, "stackoverflow") || strings.Contains(t, "localhost") ||
 		strings.Contains(t, "terminal") || strings.Contains(t, "code") ||
-		strings.Contains(t, "xcode") {
-		return "Development & Engineering", false
-	}
-	if strings.Contains(t, "edu") || strings.Contains(t, "ruet") ||
-		strings.Contains(t, "campus") || strings.Contains(t, "classroom") ||
-		strings.Contains(t, "gov.bd") {
-		return "Education & Academic", false
-	}
-	if strings.Contains(t, "mail") || strings.Contains(t, "docs.google") ||
-		strings.Contains(t, "calendar") || strings.Contains(t, "slack") ||
-		strings.Contains(t, "notion") {
-		return "Work & Productivity", false
-	}
-	if isWebsiteTarget(t) {
+		strings.Contains(t, "xcode") || strings.Contains(t, "android.studio") ||
+		strings.Contains(t, "jetbrains"):
+		return "Development & Work", false
+	case strings.Contains(t, "edu") || strings.Contains(t, "scholar") ||
+		strings.Contains(t, "classroom") || strings.Contains(t, "coursera") ||
+		strings.Contains(t, "udemy") || strings.Contains(t, "khanacademy") ||
+		strings.Contains(t, "wikipedia"):
+		return "Education & Study", false
+	case strings.Contains(t, "amazon") || strings.Contains(t, "ebay") ||
+		strings.Contains(t, "daraz") || strings.Contains(t, "flipkart"):
+		return "Shopping", true
+	case strings.Contains(t, "settings") || strings.Contains(t, "packageinstaller") ||
+		strings.Contains(t, "systemui") || strings.Contains(t, "finder"):
+		return "System & Core", false
+	case isWebsiteTarget(t):
 		return "Web & Media", false
+	default:
+		return "Utilities & Apps", false
 	}
-	return "Desktop Application", false
 }
 
 // GET /api/v1/analytics/daily
@@ -153,6 +186,7 @@ func (h *Handler) GetDailyAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	todayStr := time.Now().UTC().Format("2006-01-02")
+	maxCap := maxSecondsPossibleToday()
 	resp := DailyAnalyticsResponse{
 		Date:               todayStr,
 		TotalFocusMinutes:  0,
@@ -160,31 +194,35 @@ func (h *Handler) GetDailyAnalytics(w http.ResponseWriter, r *http.Request) {
 		BudgetTotalMinutes: 90,
 		RemainingMinutes:   90,
 		TopApplications:    []AppUsageDto{},
+		DeviceScreenTimes:  []DeviceScreenTimeDto{},
 		BlockedEventsCount: 0,
 		ServerTimestamp:    time.Now().UTC().Unix(),
 	}
 
 	if h.db != nil {
-		// 1. Query cumulative today usage duration
-		usageQ := `SELECT target_value, SUM(total_duration_seconds)
+		// 1. Query cumulative today usage duration bounded per target & day
+		usageQ := `SELECT target_value, MAX(total_duration_seconds)
 		          FROM usage_aggregates
 		          WHERE user_id = $1 AND date = $2
 		          GROUP BY target_value
-		          ORDER BY SUM(total_duration_seconds) DESC`
+		          ORDER BY MAX(total_duration_seconds) DESC`
 		rows, err := h.db.QueryContext(r.Context(), usageQ, claims.UserID.String(), todayStr)
 		if err == nil {
-			defer rows.Close()
 			targetSums := make(map[string]int)
-			totalSec := 0
 			for rows.Next() {
 				var targetVal string
 				var sec int
 				if err := rows.Scan(&targetVal, &sec); err == nil {
+					if sec > maxCap {
+						sec = maxCap
+					}
 					norm := normalizeTarget(targetVal)
-					targetSums[norm] += sec
-					totalSec += sec
+					if sec > targetSums[norm] {
+						targetSums[norm] = sec
+					}
 				}
 			}
+			rows.Close()
 
 			type kv struct {
 				Key string
@@ -213,9 +251,98 @@ func (h *Handler) GetDailyAnalytics(w http.ResponseWriter, r *http.Request) {
 					LimitMinutes: 30,
 				})
 			}
+			if distractionSec > maxCap {
+				distractionSec = maxCap
+			}
 			resp.BudgetUsedMinutes = distractionSec / 60
 		} else {
 			logger.Error("Failed to query daily analytics usage", "error", err)
+		}
+
+		// 1b. Per-Device Screen-On Time + Per-App Usage
+		type rawDevRow struct {
+			did, dname, plat, status, actTarget, metaJSON string
+		}
+		var devList []rawDevRow
+		devRows, dErr := h.db.QueryContext(r.Context(), `
+			SELECT id, device_name, platform, status, COALESCE(active_target, ''), COALESCE(health_metadata, '{}')
+			FROM devices WHERE user_id = $1 AND status != 'REVOKED'
+		`, claims.UserID.String())
+		if dErr == nil {
+			for devRows.Next() {
+				var dr rawDevRow
+				if err := devRows.Scan(&dr.did, &dr.dname, &dr.plat, &dr.status, &dr.actTarget, &dr.metaJSON); err == nil {
+					devList = append(devList, dr)
+				}
+			}
+			devRows.Close()
+		}
+		for _, dr := range devList {
+			var meta map[string]interface{}
+			_ = json.Unmarshal([]byte(dr.metaJSON), &meta)
+			reportedScreenSec := 0
+			if v, ok := meta["screenOnSeconds"].(float64); ok && v > 0 {
+				reportedScreenSec = int(v)
+			}
+			iconByTarget := make(map[string]string)
+			if inst, ok := meta["installedApps"].([]interface{}); ok {
+				for _, raw := range inst {
+					if m, ok := raw.(map[string]interface{}); ok {
+						pkg, _ := m["pkg"].(string)
+						ic, _ := m["icon"].(string)
+						if pkg != "" && ic != "" {
+							iconByTarget[strings.ToLower(pkg)] = ic
+						}
+					}
+				}
+			}
+			var topApps []AppUsageDto
+			sumAggSec := 0
+			aRows, aErr := h.db.QueryContext(r.Context(), `
+				SELECT target_value, COALESCE(SUM(total_duration_seconds), 0)
+				FROM usage_aggregates
+				WHERE user_id = $1 AND device_id = $2 AND date = $3
+				GROUP BY target_value ORDER BY SUM(total_duration_seconds) DESC LIMIT 8
+			`, claims.UserID.String(), dr.did, todayStr)
+			if aErr == nil {
+				for aRows.Next() {
+					var tv string
+					var sec int
+					if err := aRows.Scan(&tv, &sec); err == nil && sec > 0 {
+						if sec > maxCap {
+							sec = maxCap
+						}
+						sumAggSec += sec
+						cat, _ := categorizeTarget(tv)
+						topApps = append(topApps, AppUsageDto{
+							Name:        tv,
+							TargetValue: tv,
+							Category:    cat,
+							Icon:        iconByTarget[strings.ToLower(tv)],
+							UsedMinutes: sec / 60,
+							UsedSeconds: sec,
+						})
+					}
+				}
+				aRows.Close()
+			}
+			screenSec := reportedScreenSec
+			if screenSec == 0 {
+				screenSec = sumAggSec
+			}
+			if screenSec > maxCap {
+				screenSec = maxCap
+			}
+			resp.DeviceScreenTimes = append(resp.DeviceScreenTimes, DeviceScreenTimeDto{
+				DeviceID:          dr.did,
+				DeviceName:        dr.dname,
+				Platform:          dr.plat,
+				Status:            dr.status,
+				ActiveTarget:      dr.actTarget,
+				ScreenOnSeconds:   screenSec,
+				ScreenOnFormatted: formatDuration(screenSec),
+				TopApps:           topApps,
+			})
 		}
 
 		// 2. Query completed focus minutes today
@@ -271,26 +398,35 @@ func (h *Handler) GetWebsiteAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.db != nil {
-		usageQ := `SELECT target_value, SUM(total_duration_seconds)
+		maxCap := maxSecondsPossibleToday()
+		usageQ := `SELECT target_value, MAX(total_duration_seconds)
 		          FROM usage_aggregates
 		          WHERE user_id = $1 AND date = $2
 		          GROUP BY target_value
-		          ORDER BY SUM(total_duration_seconds) DESC`
+		          ORDER BY MAX(total_duration_seconds) DESC`
 		rows, err := h.db.QueryContext(r.Context(), usageQ, claims.UserID.String(), todayStr)
 		if err == nil {
-			defer rows.Close()
 			domainSums := make(map[string]int)
 			totalSec := 0
 			for rows.Next() {
 				var targetVal string
 				var sec int
 				if err := rows.Scan(&targetVal, &sec); err == nil {
+					if sec > maxCap {
+						sec = maxCap
+					}
 					norm := normalizeTarget(targetVal)
-					if isWebsiteTarget(norm) {
-						domainSums[norm] += sec
-						totalSec += sec
+					if isWebsiteTarget(norm) && sec > domainSums[norm] {
+						domainSums[norm] = sec
 					}
 				}
+			}
+			rows.Close()
+			for _, s := range domainSums {
+				totalSec += s
+			}
+			if totalSec > maxCap {
+				totalSec = maxCap
 			}
 
 			// Query user policies to match limits
@@ -389,7 +525,6 @@ func (h *Handler) GetTimeline(w http.ResponseWriter, r *http.Request) {
 		          ORDER BY SUM(total_duration_seconds) DESC`
 		rows, err := h.db.QueryContext(r.Context(), usageQ, claims.UserID.String(), todayStr)
 		if err == nil {
-			defer rows.Close()
 			maxDistractSec := 0
 			totalUsageSec := 0
 			for rows.Next() {
@@ -427,6 +562,7 @@ func (h *Handler) GetTimeline(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
+			rows.Close()
 			resp.ProductiveHours = float64(totalUsageSec-resp.DistractionMins*60) / 3600.0
 			if resp.ProductiveHours < 0 {
 				resp.ProductiveHours = 0
@@ -495,7 +631,6 @@ func (h *Handler) GetWeeklyAnalytics(w http.ResponseWriter, r *http.Request) {
 		      GROUP BY date`
 		rows, err := h.db.QueryContext(r.Context(), q, claims.UserID.String(), startOfWeek, endOfWeek)
 		if err == nil {
-			defer rows.Close()
 			for rows.Next() {
 				var d string
 				var sec int
@@ -503,6 +638,7 @@ func (h *Handler) GetWeeklyAnalytics(w http.ResponseWriter, r *http.Request) {
 					dateUsage[d] = sec / 60
 				}
 			}
+			rows.Close()
 		}
 
 		// Query top distraction across the week
@@ -573,7 +709,6 @@ func (h *Handler) GetEnforcementTimeline(w http.ResponseWriter, r *http.Request)
 		          WHERE user_id = $1 ORDER BY timestamp DESC LIMIT 20`
 		rows, err := h.db.QueryContext(r.Context(), auditQ, claims.UserID.String())
 		if err == nil {
-			defer rows.Close()
 			for rows.Next() {
 				var action, details string
 				var ts time.Time
@@ -599,6 +734,7 @@ func (h *Handler) GetEnforcementTimeline(w http.ResponseWriter, r *http.Request)
 					})
 				}
 			}
+			rows.Close()
 		}
 
 		// Also query blocked_events
@@ -606,7 +742,6 @@ func (h *Handler) GetEnforcementTimeline(w http.ResponseWriter, r *http.Request)
 		          WHERE user_id = $1 ORDER BY timestamp DESC LIMIT 10`
 		brows, err := h.db.QueryContext(r.Context(), blockQ, claims.UserID.String())
 		if err == nil {
-			defer brows.Close()
 			for brows.Next() {
 				var targetVal string
 				var ts time.Time
@@ -621,6 +756,7 @@ func (h *Handler) GetEnforcementTimeline(w http.ResponseWriter, r *http.Request)
 					})
 				}
 			}
+			brows.Close()
 		}
 	}
 

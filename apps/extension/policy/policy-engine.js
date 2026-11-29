@@ -48,13 +48,12 @@ class ExtensionPolicyEngine {
   }
 
   updateUsage(targetValue, deltaSeconds) {
-    const clean = this.matcher ? this.matcher.normalizeDomain(targetValue) : targetValue.toLowerCase();
+    const clean = this.matcher ? this.matcher.normalizeDomain(targetValue) : String(targetValue || '').toLowerCase();
     const apex = clean.replace(/^www\./, '');
+    if (!apex) return;
     const currentApex = this.todayUsage[apex] || 0;
-    this.todayUsage[apex] = currentApex + deltaSeconds;
-    if (clean !== apex) {
-      this.todayUsage[clean] = this.todayUsage[apex];
-    }
+    const clampedDelta = Math.max(0, Math.min(Number(deltaSeconds) || 0, 43200));
+    this.todayUsage[apex] = Math.min(86400, currentApex + clampedDelta);
   }
 
   getUsedSeconds(domain, targetObj) {

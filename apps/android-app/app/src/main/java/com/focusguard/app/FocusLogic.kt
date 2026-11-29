@@ -22,12 +22,36 @@ data class Schedule(
  */
 object FocusLogic {
 
-    /** Screens that let someone switch FocusGuard off or uninstall it. */
+    /** System/Core packages requiring dual authorization (Device + Server) before locking. */
     val PROTECTED_PACKAGES: Set<String> = setOf(
         "com.android.settings",
         "com.google.android.packageinstaller",
-        "com.android.packageinstaller"
+        "com.android.packageinstaller",
+        "com.android.permissioncontroller",
+        "com.android.vending",
+        "com.samsung.android.lool",
+        "com.android.systemui"
     )
+
+    fun isSystemPackage(packageName: String): Boolean =
+        packageName in PROTECTED_PACKAGES ||
+            packageName.startsWith("com.android.settings") ||
+            "packageinstaller" in packageName.lowercase(Locale.US)
+
+    fun categorizeApp(packageName: String, label: String): String {
+        val s = "${packageName.lowercase(Locale.US)} ${label.lowercase(Locale.US)}"
+        return when {
+            isSystemPackage(packageName) -> "System"
+            packageName in VIDEO_APPS || "youtube" in s || "netflix" in s || "tiktok" in s || "twitch" in s || "spotify" in s -> "Video"
+            packageName in SOCIAL_APPS || "instagram" in s || "facebook" in s || "reddit" in s || "snapchat" in s || "twitter" in s -> "Social"
+            "whatsapp" in s || "telegram" in s || "discord" in s || "messenger" in s || "signal" in s || "messages" in s -> "Messaging"
+            packageName in BROWSER_PACKAGES || "chrome" in s || "browser" in s || "firefox" in s || "safari" in s -> "Browser"
+            "game" in s || "roblox" in s || "minecraft" in s || "pubg" in s || "chess" in s -> "Games"
+            "docs" in s || "notes" in s || "calendar" in s || "classroom" in s || "github" in s || "notion" in s || "gmail" in s -> "Productivity"
+            "amazon" in s || "daraz" in s || "shop" in s || "flipkart" in s -> "Shopping"
+            else -> "Other"
+        }
+    }
 
     val SOCIAL_APPS: Set<String> = setOf(
         "com.facebook.katana",
@@ -184,14 +208,25 @@ object FocusLogic {
         blockedApps: Set<String>,
         protectSettings: Boolean,
         ownPackage: String,
-        remoteLocked: Boolean = false
+        remoteLocked: Boolean = false,
+        systemLockDualAuthorized: Boolean = false
     ): Boolean {
         if (packageName == ownPackage) return false
+        if (isSystemPackage(packageName)) {
+            // Never lock system apps like Android Settings or PackageInstaller unless BOTH device & server authorized it (or user explicitly added it to local block list while Protect Settings wasn't forced)
+            if (packageName in blockedApps) {
+                return systemLockDualAuthorized || !remoteLocked
+            }
+            if (remoteLocked || protectSettings) {
+                return systemLockDualAuthorized
+            }
+            return false
+        }
         if (packageName in blockedApps) return true
         if (remoteLocked) {
             return !isSafeDuringLockdown(packageName)
         }
-        return protectSettings && packageName in PROTECTED_PACKAGES
+        return false
     }
 
     // ---- schedules ------------------------------------------------------------------------

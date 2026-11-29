@@ -184,6 +184,14 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 			}
 			d.ID, _ = uuid.Parse(idStr)
 			d.UserID, _ = uuid.Parse(userIDStr)
+			if metaMap != nil {
+				if secF, ok := metaMap["screenOnSeconds"].(float64); ok && secF > 0 {
+					d.ScreenOnSeconds = int(secF)
+				}
+				if sysAuth, ok := metaMap["systemLockAuthorized"].(bool); ok {
+					d.SystemLockAuthorized = sysAuth
+				}
+			}
 
 			if revokedAt.Valid {
 				t := revokedAt.Time
@@ -195,6 +203,23 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 			}
 
 			devicesList = append(devicesList, d)
+		}
+		rows.Close()
+
+		today := now.Format("2006-01-02")
+		for i := range devicesList {
+			if devicesList[i].ScreenOnSeconds == 0 {
+				var sumSec int
+				_ = h.db.QueryRowContext(r.Context(), `
+					SELECT COALESCE(SUM(total_duration_seconds), 0) FROM usage_aggregates
+					WHERE user_id = $1 AND device_id = $2 AND date = $3
+				`, claims.UserID.String(), devicesList[i].ID.String(), today).Scan(&sumSec)
+				devicesList[i].ScreenOnSeconds = sumSec
+			}
+			if devicesList[i].ScreenOnSeconds > 86400 {
+				devicesList[i].ScreenOnSeconds = 86400
+			}
+			devicesList[i].ScreenOnFormatted = formatDurationShort(devicesList[i].ScreenOnSeconds)
 		}
 	}
 
@@ -237,13 +262,36 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Merge heartbeat & full healthMetadata JSON in DB so partial heartbeats preserve installedApps
+		// Merge heartbeat & full healthMetadata JSON in DB so partial heartbeats & cached app icons are preserved
 		mergedMeta := make(map[string]interface{})
 		_ = json.Unmarshal([]byte(existingMetaJSON), &mergedMeta)
+		prevIcons := make(map[string]string)
+		if oldInst, ok := mergedMeta["installedApps"].([]interface{}); ok {
+			for _, raw := range oldInst {
+				if m, ok := raw.(map[string]interface{}); ok {
+					pkg, _ := m["pkg"].(string)
+					ic, _ := m["icon"].(string)
+					if pkg != "" && ic != "" {
+						prevIcons[pkg] = ic
+					}
+				}
+			}
+		}
 		activeTarget := ""
 		if req.HealthMetadata != nil {
 			for k, v := range req.HealthMetadata {
 				mergedMeta[k] = v
+			}
+			if newInst, ok := mergedMeta["installedApps"].([]interface{}); ok {
+				for _, raw := range newInst {
+					if m, ok := raw.(map[string]interface{}); ok {
+						pkg, _ := m["pkg"].(string)
+						ic, _ := m["icon"].(string)
+						if pkg != "" && ic == "" && prevIcons[pkg] != "" {
+							m["icon"] = prevIcons[pkg]
+						}
+					}
+				}
 			}
 			if at, ok := req.HealthMetadata["activeTarget"].(string); ok {
 				activeTarget = at
@@ -294,6 +342,8 @@ type DeviceAppItem struct {
 	Target       string `json:"target"`
 	TargetType   string `json:"targetType"`
 	Category     string `json:"category"`
+	Icon         string `json:"icon,omitempty"`
+	IsSystemApp  bool   `json:"isSystemApp"`
 	UsedMinutes  int    `json:"usedMinutes"`
 	UsedSeconds  int    `json:"usedSeconds"`
 	IsForeground bool   `json:"isForeground"`
@@ -303,6 +353,75 @@ type DeviceAppItem struct {
 	LimitSeconds int    `json:"limitSeconds"`
 	BlockMode    string `json:"blockMode,omitempty"`
 	ExpiresAtMs  int64  `json:"expiresAtMs,omitempty"`
+}
+
+func formatDurationShort(sec int) string {
+	if sec <= 0 {
+		return "0s"
+	}
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	hrs := sec / 3600
+	mins := (sec % 3600) / 60
+	if hrs > 0 {
+		return fmt.Sprintf("%dh %dm", hrs, mins)
+	}
+	return fmt.Sprintf("%dm", mins)
+}
+
+func isSystemTarget(target string) bool {
+	t := strings.ToLower(strings.TrimSpace(target))
+	switch t {
+	case "com.android.settings",
+		"com.google.android.packageinstaller",
+		"com.android.packageinstaller",
+		"com.android.permissioncontroller",
+		"com.android.vending",
+		"com.android.systemui",
+		"com.samsung.android.lool",
+		"com.android.server.telecom",
+		"system settings",
+		"finder",
+		"terminal":
+		return true
+	}
+	return strings.HasPrefix(t, "com.android.settings") || strings.Contains(t, "packageinstaller")
+}
+
+func classifyAppCategory(label, target string) string {
+	s := strings.ToLower(label + " " + target)
+	switch {
+	case isSystemTarget(target) || strings.Contains(s, "system ui") || strings.Contains(s, "installer"):
+		return "System & Core"
+	case strings.Contains(s, "youtube") || strings.Contains(s, "netflix") || strings.Contains(s, "tiktok") ||
+		strings.Contains(s, "musically") || strings.Contains(s, "twitch") || strings.Contains(s, "vimeo") ||
+		strings.Contains(s, "spotify") || strings.Contains(s, "music"):
+		return "Video & Streaming"
+	case strings.Contains(s, "instagram") || strings.Contains(s, "facebook") || strings.Contains(s, "reddit") ||
+		strings.Contains(s, "twitter") || strings.Contains(s, "x.com") || strings.Contains(s, "snapchat") ||
+		strings.Contains(s, "threads") || strings.Contains(s, "pinterest"):
+		return "Social Media"
+	case strings.Contains(s, "whatsapp") || strings.Contains(s, "telegram") || strings.Contains(s, "discord") ||
+		strings.Contains(s, "messenger") || strings.Contains(s, "signal") || strings.Contains(s, "messages") ||
+		strings.Contains(s, "slack"):
+		return "Messaging"
+	case strings.Contains(s, "chrome") || strings.Contains(s, "sbrowser") || strings.Contains(s, "firefox") ||
+		strings.Contains(s, "brave") || strings.Contains(s, "opera") || strings.Contains(s, "edge") ||
+		strings.Contains(s, "safari") || strings.Contains(s, "browser"):
+		return "Browser"
+	case strings.Contains(s, "game") || strings.Contains(s, "roblox") || strings.Contains(s, "steam") ||
+		strings.Contains(s, "pubg") || strings.Contains(s, "chess") || strings.Contains(s, "minecraft"):
+		return "Gaming"
+	case strings.Contains(s, "docs") || strings.Contains(s, "notes") || strings.Contains(s, "calendar") ||
+		strings.Contains(s, "github") || strings.Contains(s, "scholar") || strings.Contains(s, "classroom") ||
+		strings.Contains(s, "notion") || strings.Contains(s, "gmail") || strings.Contains(s, "mail"):
+		return "Productivity & Study"
+	case strings.Contains(s, "amazon") || strings.Contains(s, "daraz") || strings.Contains(s, "shop"):
+		return "Shopping"
+	default:
+		return "Utilities & Apps"
+	}
 }
 
 func normalizeAppTargetKey(val string) string {
@@ -376,7 +495,7 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 		  )
 	`, claims.UserID.String(), deviceIDStr)
 	if pErr == nil {
-		defer pRows.Close()
+		var expiredIDs []string
 		for pRows.Next() {
 			var pid, pname, mode, cron, tType, tVal string
 			var limit int
@@ -386,7 +505,7 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(cron, "BLOCK_UNTIL:") {
 					expMs, _ = strconv.ParseInt(strings.TrimPrefix(cron, "BLOCK_UNTIL:"), 10, 64)
 					if expMs > 0 && nowMs >= expMs {
-						_, _ = h.db.ExecContext(r.Context(), `UPDATE policies SET is_enabled = 0 WHERE id = $1`, pid)
+						expiredIDs = append(expiredIDs, pid)
 						continue
 					}
 					bMode = "TIMER"
@@ -397,6 +516,10 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 				polByKey[key] = polMatch{id: pid, name: pname, mode: mode, limitSec: limit, blockMode: bMode, expiresAtMs: expMs}
 				origByKey[key] = struct{ tType, tVal string }{tType: strings.ToUpper(tType), tVal: tVal}
 			}
+		}
+		pRows.Close()
+		for _, pid := range expiredIDs {
+			_, _ = h.db.ExecContext(r.Context(), `UPDATE policies SET is_enabled = 0 WHERE id = $1`, pid)
 		}
 	}
 
@@ -410,7 +533,6 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 		GROUP BY target_value
 	`, claims.UserID.String(), today, deviceIDStr, strings.ToUpper(plat))
 	if uErr == nil {
-		defer uRows.Close()
 		for uRows.Next() {
 			var tv string
 			var secs int
@@ -418,6 +540,7 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 				usageByKey[normalizeAppTargetKey(tv)] += secs
 			}
 		}
+		uRows.Close()
 	}
 
 	items := []DeviceAppItem{}
@@ -470,14 +593,21 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			cat, _ := m["category"].(string)
-			if cat == "" {
-				cat = "Device App"
+			if cat == "" || cat == "Device App" {
+				cat = classifyAppCategory(label, pkg)
+			}
+			iconStr, _ := m["icon"].(string)
+			sysApp := isSystemTarget(pkg)
+			if usedSec > 86400 {
+				usedSec = 86400
 			}
 			items = append(items, DeviceAppItem{
 				Name:         label,
 				Target:       pkg,
 				TargetType:   "APP",
 				Category:     cat,
+				Icon:         iconStr,
+				IsSystemApp:  sysApp,
 				UsedMinutes:  usedSec / 60,
 				UsedSeconds:  usedSec,
 				IsForeground: isFg,
@@ -570,14 +700,79 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
 	})
 
+	// Push on-demand SYNC_NOW instruction to live device socket if connected (battery-free refresh)
+	if h.wsHub != nil {
+		if devUUID, err := uuid.Parse(deviceIDStr); err == nil {
+			h.wsHub.SendToDevice(devUUID, events.EventMessage{
+				Event: "SYNC_NOW",
+				Payload: map[string]interface{}{
+					"deviceId":  deviceIDStr,
+					"reason":    "Dashboard inspected device apps & screen time",
+					"timestamp": time.Now().UTC().Unix(),
+				},
+			})
+		}
+	}
+
+	screenOnSec := 0
+	if v, ok := meta["screenOnSeconds"].(float64); ok && v > 0 {
+		screenOnSec = int(v)
+	}
+	if screenOnSec == 0 {
+		for _, it := range items {
+			screenOnSec += it.UsedSeconds
+		}
+	}
+	if screenOnSec > 86400 {
+		screenOnSec = 86400
+	}
+	sysAuthorized, _ := meta["systemLockAuthorized"].(bool)
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"deviceId":          deviceIDStr,
-		"deviceName":        devName,
-		"platform":          plat,
-		"activeTarget":      ifEmpty(fgLabel, activeTarget),
-		"foregroundPackage": fgPkg,
-		"apps":              items,
+		"deviceId":             deviceIDStr,
+		"deviceName":           devName,
+		"platform":             plat,
+		"activeTarget":         ifEmpty(fgLabel, activeTarget),
+		"foregroundPackage":    fgPkg,
+		"screenOnSeconds":      screenOnSec,
+		"screenOnFormatted":    formatDurationShort(screenOnSec),
+		"systemLockAuthorized": sysAuthorized,
+		"apps":                 items,
+	})
+}
+
+func (h *Handler) SyncDeviceNow(w http.ResponseWriter, r *http.Request) {
+	reqID := requestid.FromContext(r.Context())
+	claims, ok := auth.GetUserClaims(r.Context())
+	if !ok {
+		apierror.Write(w, http.StatusUnauthorized, apierror.CodeAuthInvalid, "Unauthorized", reqID)
+		return
+	}
+	deviceIDStr := chi.URLParam(r, "id")
+	var exists int
+	if h.db == nil || h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM devices WHERE id = $1 AND user_id = $2`, deviceIDStr, claims.UserID.String()).Scan(&exists) != nil || exists == 0 {
+		apierror.Write(w, http.StatusNotFound, apierror.CodeDeviceNotFound, "Device not found", reqID)
+		return
+	}
+	pushed := false
+	if h.wsHub != nil {
+		if devUUID, err := uuid.Parse(deviceIDStr); err == nil {
+			pushed = h.wsHub.SendToDevice(devUUID, events.EventMessage{
+				Event: "SYNC_NOW",
+				Payload: map[string]interface{}{
+					"deviceId":  deviceIDStr,
+					"timestamp": time.Now().UTC().Unix(),
+				},
+			})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":   true,
+		"deviceId":  deviceIDStr,
+		"pushedWs":  pushed,
+		"timestamp": time.Now().UTC().Unix(),
 	})
 }
 
@@ -594,6 +789,7 @@ type DeviceAppActionRequest struct {
 	AppName         string `json:"appName"`
 	LimitSeconds    int    `json:"limitSeconds"`
 	DurationMinutes int    `json:"durationMinutes"`
+	LockSystemApps  bool   `json:"lockSystemApps"`
 }
 
 func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
@@ -629,10 +825,21 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var devName string
-	if err := h.db.QueryRowContext(r.Context(), `SELECT device_name FROM devices WHERE id = $1 AND user_id = $2`, deviceIDStr, claims.UserID.String()).Scan(&devName); err != nil {
+	var devName, metaJSON string
+	if err := h.db.QueryRowContext(r.Context(), `SELECT device_name, COALESCE(health_metadata, '{}') FROM devices WHERE id = $1 AND user_id = $2`, deviceIDStr, claims.UserID.String()).Scan(&devName, &metaJSON); err != nil {
 		apierror.Write(w, http.StatusNotFound, apierror.CodeDeviceNotFound, "Device not found", reqID)
 		return
+	}
+
+	if isSystemTarget(targetVal) {
+		var meta map[string]interface{}
+		_ = json.Unmarshal([]byte(metaJSON), &meta)
+		deviceAuthorized, _ := meta["systemLockAuthorized"].(bool)
+		if !req.LockSystemApps || !deviceAuthorized {
+			apierror.Write(w, http.StatusForbidden, apierror.CodeValidationError,
+				"Dual permission required to lock system apps: enable 'Allow System App Lock' on the device AND confirm System App Lock from Server.", reqID)
+			return
+		}
 	}
 
 	now := time.Now().UTC()
@@ -706,6 +913,7 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 			"blockMode":       blockMode,
 			"durationMinutes": req.DurationMinutes,
 			"expiresAtMs":     expiresAtMs,
+			"lockSystemApps":  req.LockSystemApps,
 			"reason":          reasonMsg,
 		})
 		_, _ = h.db.ExecContext(r.Context(), `

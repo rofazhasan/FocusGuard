@@ -456,64 +456,52 @@ public final class AppState: ObservableObject {
                     }
                 }
 
-        // Extension Anti-Tampering & Watchdog (aligned with MV3 30s alarms + backend 95s grace)
+        // Real On-Disk Extension Integrity Monitor (no false Chrome kills when MV3 service worker sleeps!)
         let runningBrowsers = AppState.supportedBrowsers.filter { b in
             !NSRunningApplication.runningApplications(withBundleIdentifier: b.bundleId).isEmpty
         }
 
         if let activeBrowser = runningBrowsers.first {
-            // Confirm via fleet REST heartbeat if any WEB_EXTENSION/BROWSER_EXTENSION reported within 120s
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let isoBasic = ISO8601DateFormatter()
-            let now = Date()
-            for dev in self.fleetDevices {
-                let p = dev.platform.uppercased()
-                if (p == "WEB_EXTENSION" || p == "BROWSER_EXTENSION" || dev.clientType.uppercased() == "EXTENSION") &&
-                    dev.status.uppercased() != "REVOKED",
-                   let hb = dev.lastHeartbeat,
-                   let dt = iso.date(from: hb) ?? isoBasic.date(from: hb),
-                   now.timeIntervalSince(dt) <= 120.0 {
-                    if dt > self.lastExtensionHeartbeatTime {
-                        self.lastExtensionHeartbeatTime = dt
-                    }
+            let diskState = self.detectBrowserExtensionDiskStatus(for: activeBrowser.bundleId)
+            if diskState == "ENABLED" {
+                UserDefaults.standard.set(true, forKey: "fg_seen_ext_\(activeBrowser.bundleId)")
+                self.lastExtensionHeartbeatTime = Date()
+                if self.extensionTamperDetected {
+                    self.extensionTamperDetected = false
+                    self.extensionGraceRemainingSeconds = 60
+                    self.statusMessage = "✅ FocusGuard Extension verified in \(activeBrowser.name)."
                 }
-            }
-
-            let secondsSinceHeartbeat = now.timeIntervalSince(self.lastExtensionHeartbeatTime)
-            if secondsSinceHeartbeat > 105.0 {
-                // Extension missing or deleted while browser is running
+            } else if diskState == "DISABLED" || (diskState == "MISSING" && UserDefaults.standard.bool(forKey: "fg_seen_ext_\(activeBrowser.bundleId)")) {
+                // Extension was actually deleted or disabled on disk inside Chrome/Brave/Arc profile!
                 if !self.extensionTamperDetected {
                     self.extensionTamperDetected = true
                     self.extensionGraceRemainingSeconds = 60
                     self.tamperBrowserName = activeBrowser.name
                     self.tamperBrowserBundleId = activeBrowser.bundleId
-                    self.statusMessage = "⚠️ EXTENSION MISSING: Re-enable FocusGuard in \(activeBrowser.name)."
+                    self.statusMessage = "⚠️ TAMPER DETECTED: FocusGuard Extension was \(diskState.lowercased()) in \(activeBrowser.name)!"
+                    self.container.notificationAdapter.notifyLimitReached(
+                        appName: "FocusGuard Extension Missing in \(activeBrowser.name)",
+                        bundleIdentifier: activeBrowser.bundleId
+                    )
                     if self.soundAlertsEnabled {
                         NSSound.beep()
                     }
+                } else if self.extensionGraceRemainingSeconds > 0 {
+                    self.extensionGraceRemainingSeconds -= 1
                 } else {
-                    if self.extensionGraceRemainingSeconds > 0 {
-                        self.extensionGraceRemainingSeconds -= 1
+                    if UserDefaults.standard.bool(forKey: "fg_enforce_browser_kill") {
+                        self.container.applicationControl.terminateApplication(bundleIdentifier: activeBrowser.bundleId)
+                        self.statusMessage = "🛑 \(activeBrowser.name) closed: Extension \(diskState.lowercased()) after grace period."
+                    } else {
+                        self.statusMessage = "⚠️ \(activeBrowser.name): Reinstall or re-enable FocusGuard Extension."
                     }
-                    if self.extensionGraceRemainingSeconds <= 0 {
-                        // Only force-quit browser when explicitly opted in via fg_enforce_browser_kill
-                        if UserDefaults.standard.bool(forKey: "fg_enforce_browser_kill") {
-                            self.container.applicationControl.terminateApplication(bundleIdentifier: activeBrowser.bundleId)
-                            self.statusMessage = "🛑 \(activeBrowser.name) force-closed: Extension was disabled after 60s."
-                        } else {
-                            self.statusMessage = "⚠️ \(activeBrowser.name): FocusGuard Extension heartbeat overdue (>165s)."
-                        }
-                        self.extensionTamperDetected = false
-                        self.extensionGraceRemainingSeconds = 60
-                    }
+                    self.extensionGraceRemainingSeconds = 60
                 }
             } else {
-                // Extension heartbeat is healthy
+                // Healthy / extension not yet installed for this browser profile: never force-close Chrome
                 if self.extensionTamperDetected {
                     self.extensionTamperDetected = false
                     self.extensionGraceRemainingSeconds = 60
-                    self.statusMessage = "✅ FocusGuard Extension verified. Protection active."
                 }
             }
         } else {
@@ -525,10 +513,10 @@ public final class AppState: ObservableObject {
         }
 
                 self.trackingTickCount += 1
-                if self.trackingTickCount % 3 == 0 {
+                if self.trackingTickCount % 30 == 0 {
                     self.fetchWebsiteAnalytics()
                 }
-                if self.trackingTickCount % 5 == 0 {
+                if self.trackingTickCount % 30 == 0 {
                     Task { [weak self] in
                         await self?.fetchFleetDevices()
                     }
@@ -536,6 +524,57 @@ public final class AppState: ObservableObject {
                 self.refreshState()
             }
         }
+    }
+
+    private func detectBrowserExtensionDiskStatus(for bundleId: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let baseDir: String
+        switch bundleId {
+        case "com.google.Chrome":
+            baseDir = "\(home)/Library/Application Support/Google/Chrome"
+        case "com.brave.Browser":
+            baseDir = "\(home)/Library/Application Support/BraveSoftware/Brave-Browser"
+        case "com.microsoft.edgemac":
+            baseDir = "\(home)/Library/Application Support/Microsoft Edge"
+        case "company.thebrowser.Browser":
+            baseDir = "\(home)/Library/Application Support/Arc/User Data"
+        case "org.chromium.Chromium":
+            baseDir = "\(home)/Library/Application Support/Chromium"
+        default:
+            return "UNKNOWN"
+        }
+
+        let fm = FileManager.default
+        guard let subdirs = try? fm.contentsOfDirectory(atPath: baseDir) else { return "UNKNOWN" }
+        var foundProfile = false
+        var foundDisabled = false
+
+        for sub in subdirs {
+            let prefPath = "\(baseDir)/\(sub)/Preferences"
+            guard let data = fm.contents(atPath: prefPath),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let exts = json["extensions"] as? [String: Any],
+                  let settings = exts["settings"] as? [String: [String: Any]] else {
+                continue
+            }
+            foundProfile = true
+            for (_, entry) in settings {
+                let manifest = entry["manifest"] as? [String: Any]
+                let name = (manifest?["name"] as? String ?? "").lowercased()
+                let path = (entry["path"] as? String ?? "").lowercased()
+                if name.contains("focusguard") || path.contains("focusguard") {
+                    if let stateVal = entry["state"] as? Int, stateVal == 0 {
+                        foundDisabled = true
+                    } else {
+                        return "ENABLED"
+                    }
+                }
+            }
+        }
+
+        if foundDisabled { return "DISABLED" }
+        if foundProfile { return "MISSING" }
+        return "UNKNOWN"
     }
 
     public func stopPeriodicTracking() {

@@ -68,6 +68,14 @@ object FocusPrefs {
     private const val KEY_LAST_FG_LABEL = "lastForegroundLabel"
     private const val KEY_APP_USAGE_DAY = "appUsageDay"
     private const val KEY_APP_USAGE_SECONDS = "appUsageSeconds"
+    private const val KEY_SCREEN_ON_DAY = "screenOnDay"
+    private const val KEY_SCREEN_ON_SECONDS = "screenOnSeconds"
+    private const val KEY_DIRTY_USAGE_SECONDS = "dirtyUsageSeconds"
+    private const val KEY_DEVICE_SYS_LOCK_AUTH = "deviceSystemLockAuthorized"
+    private const val KEY_SERVER_SYS_LOCK_REQ = "serverSystemLockRequested"
+    private const val KEY_SPECIAL_BYPASS_UNTIL = "specialBypassUntil"
+    private const val KEY_SPECIAL_BYPASS_REASON = "specialBypassReason"
+    private const val KEY_UPLOADED_ICON_PKGS = "uploadedIconPackages"
     private const val KEY_LAST_NUDGE = "lastNudgeMessage"
     private const val KEY_LAST_NUDGE_AT = "lastNudgeAt"
 
@@ -392,6 +400,8 @@ object FocusPrefs {
             .remove(KEY_OFFLINE_TIMER_TARGET)
             .remove(KEY_OFFLINE_TIMER_ENDS_AT)
             .remove(KEY_OFFLINE_GRANTED_TARGETS)
+            .remove(KEY_UPLOADED_ICON_PKGS)
+            .putBoolean(KEY_SERVER_SYS_LOCK_REQ, false)
             .apply()
     }
 
@@ -437,11 +447,81 @@ object FocusPrefs {
         val p = prefs(context)
         val storedDay = p.getString(KEY_APP_USAGE_DAY, "") ?: ""
         val map = if (storedDay == today) readJson(context, KEY_APP_USAGE_SECONDS) else JSONObject()
-        map.put(pkg, map.optInt(pkg, 0) + deltaSeconds)
+        val updatedPkgSec = (map.optInt(pkg, 0) + deltaSeconds).coerceAtMost(86_400)
+        map.put(pkg, updatedPkgSec)
+        val dirty = p.getInt(KEY_DIRTY_USAGE_SECONDS, 0) + deltaSeconds
         p.edit()
             .putString(KEY_APP_USAGE_DAY, today)
             .putString(KEY_APP_USAGE_SECONDS, map.toString())
+            .putInt(KEY_DIRTY_USAGE_SECONDS, dirty)
             .apply()
+    }
+
+    @Synchronized
+    fun incrementScreenOnSeconds(context: Context, deltaSeconds: Int) {
+        if (deltaSeconds <= 0) return
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        val storedDay = p.getString(KEY_SCREEN_ON_DAY, "") ?: ""
+        val current = if (storedDay == today) p.getInt(KEY_SCREEN_ON_SECONDS, 0) else 0
+        val updated = (current + deltaSeconds).coerceAtMost(86_400)
+        p.edit()
+            .putString(KEY_SCREEN_ON_DAY, today)
+            .putInt(KEY_SCREEN_ON_SECONDS, updated)
+            .apply()
+    }
+
+    fun todayScreenOnSeconds(context: Context): Int {
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        if ((p.getString(KEY_SCREEN_ON_DAY, "") ?: "") != today) return 0
+        return p.getInt(KEY_SCREEN_ON_SECONDS, 0)
+    }
+
+    fun dirtyUsageSeconds(context: Context): Int = prefs(context).getInt(KEY_DIRTY_USAGE_SECONDS, 0)
+
+    fun clearDirtyUsage(context: Context) {
+        prefs(context).edit().putInt(KEY_DIRTY_USAGE_SECONDS, 0).apply()
+    }
+
+    fun isSystemLockDeviceAuthorized(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DEVICE_SYS_LOCK_AUTH, false)
+
+    fun setSystemLockDeviceAuthorized(context: Context, allowed: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DEVICE_SYS_LOCK_AUTH, allowed).apply()
+    }
+
+    fun isSystemLockServerRequested(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SERVER_SYS_LOCK_REQ, false)
+
+    fun setSystemLockServerRequested(context: Context, requested: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SERVER_SYS_LOCK_REQ, requested).apply()
+    }
+
+    fun isDualSystemLockActive(context: Context): Boolean =
+        isSystemLockDeviceAuthorized(context) && isSystemLockServerRequested(context)
+
+    fun grantSpecialBypass(context: Context, reason: String, durationMs: Long = 5 * 60_000L): Long {
+        val until = System.currentTimeMillis() + durationMs
+        prefs(context).edit()
+            .putLong(KEY_SPECIAL_BYPASS_UNTIL, until)
+            .putString(KEY_SPECIAL_BYPASS_REASON, reason)
+            .apply()
+        return until
+    }
+
+    fun specialBypassUntil(context: Context): Long = prefs(context).getLong(KEY_SPECIAL_BYPASS_UNTIL, 0L)
+
+    fun isSpecialBypassActive(context: Context, now: Long = System.currentTimeMillis()): Boolean =
+        specialBypassUntil(context) > now
+
+    fun uploadedIconPackages(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_UPLOADED_ICON_PKGS, emptySet())?.toSet() ?: emptySet()
+
+    fun markIconPackagesUploaded(context: Context, pkgs: Collection<String>) {
+        if (pkgs.isEmpty()) return
+        val updated = uploadedIconPackages(context) + pkgs
+        prefs(context).edit().putStringSet(KEY_UPLOADED_ICON_PKGS, updated).apply()
     }
 
     @Synchronized
