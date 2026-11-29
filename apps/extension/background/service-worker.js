@@ -288,9 +288,9 @@ async function initializeExtension() {
   // 5. Flush any offline events accumulated while worker was sleeping
   await flushOfflineEvents();
 
-  // 6. Setup periodic usage sync alarm (every 1 minute)
+  // 6. Setup periodic usage sync & MV3 keepalive alarm (every 30s)
   if (chrome.alarms) {
-    chrome.alarms.create('fg_usage_sync', { periodInMinutes: 1 });
+    chrome.alarms.create('fg_usage_sync', { periodInMinutes: 0.5 });
   }
 }
 
@@ -431,10 +431,18 @@ async function connectWebSocket() {
       reconnectAttempts = 0;
       await setNetworkState('ONLINE');
       const devId = await getOrCreateDeviceId();
+      const incognitoAllowed = await checkIncognitoAccess();
       wsConnection.send(JSON.stringify({
         type: 'REGISTER_DEVICE',
         deviceId: devId,
         platform: 'WEB_EXTENSION'
+      }));
+      wsConnection.send(JSON.stringify({
+        type: 'HEARTBEAT',
+        deviceId: devId,
+        platform: 'WEB_EXTENSION',
+        incognitoAllowed: incognitoAllowed,
+        timestamp: Date.now()
       }));
       startHeartbeatLoop();
       flushOfflineEvents();
@@ -700,6 +708,17 @@ if (chrome.alarms) {
     }
 
     if (alarm.name === 'fg_usage_sync') {
+      if (!wsConnection || wsConnection.readyState !== WebSocket.OPEN) {
+        connectWebSocket();
+      } else {
+        const devId = await getOrCreateDeviceId();
+        wsConnection.send(JSON.stringify({
+          type: 'HEARTBEAT',
+          deviceId: devId,
+          platform: 'WEB_EXTENSION',
+          timestamp: Date.now()
+        }));
+      }
       try {
         const token = await getOrFetchAuthToken();
         const devId = await getOrCreateDeviceId();

@@ -241,20 +241,21 @@ func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time
 	c.activeBrowserName = appName
 	c.mu.Unlock()
 
-	// Check if the user has enrolled at least one extension device
+	// Check if the user has an active extension enrolled within this session
 	if c.db != nil {
 		var count int
-		err := c.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE user_id = $1 AND (platform = 'BROWSER_EXTENSION' OR platform = 'WEB_EXTENSION' OR client_type = 'EXTENSION')`, userID.String()).Scan(&count)
+		recentCutoff := now.UTC().Add(-10 * time.Minute)
+		err := c.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE user_id = $1 AND status != 'REVOKED' AND last_seen_at >= $2 AND (platform = 'BROWSER_EXTENSION' OR platform = 'WEB_EXTENSION' OR client_type = 'EXTENSION')`, userID.String(), recentCutoff).Scan(&count)
 		if err == nil && count == 0 {
-			// No extension enrolled yet; user is currently onboarding/pairing. Suppress alarm.
+			// No extension actively connected yet; suppress missing-extension alarm.
 			return
 		}
 	}
 
-	// Check if extension is active (heartbeat within 25 seconds)
+	// Check if extension is active (allow up to 95s for Chrome MV3 30s service-worker sleep/alarm cycles)
 	isExtActive := false
 	if c.wsHub != nil {
-		isExtActive = c.wsHub.IsExtensionActive(userID, 25*time.Second)
+		isExtActive = c.wsHub.IsExtensionActive(userID, 95*time.Second)
 	}
 
 	if isExtActive {

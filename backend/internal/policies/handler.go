@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -256,12 +258,37 @@ func (h *Handler) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.db != nil {
+		// Find any APP targets before deletion so we can restore visibility on macOS
+		var appTargets []string
+		trows, terr := h.db.QueryContext(r.Context(), `SELECT target_value FROM policy_targets WHERE policy_id = $1 AND UPPER(target_type) = 'APP'`, policyID)
+		if terr == nil {
+			for trows.Next() {
+				var tv string
+				if err := trows.Scan(&tv); err == nil && tv != "" {
+					appTargets = append(appTargets, tv)
+				}
+			}
+			trows.Close()
+		}
+
+		_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_assignments WHERE policy_id = $1`, policyID)
+		_, _ = h.db.ExecContext(r.Context(), `DELETE FROM policy_targets WHERE policy_id = $1`, policyID)
+
 		q := `DELETE FROM policies WHERE id = $1 AND user_id = $2`
 		_, err := h.db.ExecContext(r.Context(), q, policyID, claims.UserID.String())
 		if err != nil {
 			logger.Error("Failed to delete policy", "error", err)
 			http.Error(w, `{"error":"Database error"}`, http.StatusInternalServerError)
 			return
+		}
+
+		if runtime.GOOS == "darwin" {
+			for _, appName := range appTargets {
+				cleanName := strings.TrimSuffix(strings.TrimSpace(appName), ".app")
+				safe := strings.ReplaceAll(strings.ReplaceAll(cleanName, `\`, `\\`), `"`, `\"`)
+				script := fmt.Sprintf(`tell application "System Events" to if exists process "%s" then set visible of process "%s" to true`, safe, safe)
+				_ = exec.Command("osascript", "-e", script).Run()
+			}
 		}
 
 		// Log audit event

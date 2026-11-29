@@ -893,6 +893,13 @@ function renderWebsitesTable() {
         </div>`;
     }
 
+    const cleanDom = String(item.domain || "").toLowerCase().replace(/^www\./, "");
+    const matchingPolicies = (state.policies || []).filter(p =>
+      p.isEnabled !== false &&
+      (p.targets || []).some(t => String(t.targetValue || "").toLowerCase().replace(/^www\./, "") === cleanDom)
+    );
+    const isDomBlocked = Boolean(item.policyName) || matchingPolicies.length > 0;
+
     return `
       <tr>
         <td>
@@ -910,14 +917,40 @@ function renderWebsitesTable() {
         <td style="text-align: right;">
           <div style="display: inline-flex; gap: 6px;">
             <button class="btn btn-xs btn-outline" onclick="window.instantDomainPolicy('${escapeAttr(item.domain)}', 30)">Cap 30m</button>
-            <button class="btn btn-xs btn-danger" onclick="window.instantDomainPolicy('${escapeAttr(item.domain)}', 0)">Block</button>
+            ${isDomBlocked
+        ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockDomainPolicy('${escapeAttr(item.domain)}')">🔓 Unblock</button>`
+        : `<button class="btn btn-xs btn-danger" onclick="window.instantDomainPolicy('${escapeAttr(item.domain)}', 0)">Block</button>`
+      }
           </div>
         </td>
       </tr>`;
   }).join("");
 }
 
+window.unblockDomainPolicy = async function (domain) {
+  const cleanDom = String(domain || "").toLowerCase().replace(/^www\./, "");
+  await fetchPolicies();
+  const matches = (state.policies || []).filter(p =>
+    (p.targets || []).some(t => String(t.targetValue || "").toLowerCase().replace(/^www\./, "") === cleanDom)
+  );
+  if (matches.length === 0) {
+    showToast(`No active block policy found for ${domain}`, "info");
+    return;
+  }
+  await Promise.all(matches.map(p => apiFetch(`/policies/${p.id}`, { method: "DELETE" })));
+  await Promise.all([fetchPolicies(), fetchWebsitesAnalytics(true)]);
+  showToast(`🔓 Unblocked ${domain} across all browsers & devices!`, "success");
+};
+
 window.instantDomainPolicy = async function (domain, minutes) {
+  const cleanDom = String(domain || "").toLowerCase().replace(/^www\./, "");
+  const existing = (state.policies || []).filter(p =>
+    (p.targets || []).length === 1 &&
+    String(p.targets[0].targetValue || "").toLowerCase().replace(/^www\./, "") === cleanDom
+  );
+  for (const oldPol of existing) {
+    await apiFetch(`/policies/${oldPol.id}`, { method: "DELETE" });
+  }
   const name = minutes === 0 ? `Block ${domain}` : `${domain} (${minutes}m Cap)`;
   const res = await apiFetch("/policies", {
     method: "POST",
@@ -1042,10 +1075,14 @@ function renderRunningAppsGrid() {
           ${app.isProtected ? `
             <span style="font-size: 11px; color: var(--text-muted);">Protected IDE / System Process</span>
           ` : `
-            <button class="btn btn-xs btn-secondary" onclick="window.controlAppAction('${safeName}', 'HIDE_APP')">Hide Window</button>
-            <button class="btn btn-xs btn-danger" onclick="window.controlAppAction('${safeName}', 'QUIT_APP')">Quit App</button>
+            ${app.category && app.category.includes("(Stopped)")
+        ? `<button class="btn btn-xs btn-secondary" onclick="window.controlAppAction('${safeName}', 'LAUNCH_APP')">▶ Launch</button>`
+        : `<button class="btn btn-xs btn-secondary" onclick="window.controlAppAction('${safeName}', 'HIDE_APP')">Hide Window</button>
+           <button class="btn btn-xs btn-outline" onclick="window.controlAppAction('${safeName}', 'UNHIDE_APP')">Unhide</button>
+           <button class="btn btn-xs btn-danger" onclick="window.controlAppAction('${safeName}', 'QUIT_APP')">Quit App</button>`
+      }
             ${app.policyId
-        ? `<button class="btn btn-xs btn-outline-success" onclick="window.deletePolicy('${app.policyId}', true)">Unblock</button>`
+        ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockAppPolicy('${app.policyId}', '${safeName}')">🔓 Unblock</button>`
         : `<button class="btn btn-xs btn-outline" onclick="window.createAppShieldPolicy('${safeName}', 0)">Shield 24/7</button>`
       }
           `}
@@ -1108,6 +1145,19 @@ window.sendDesktopTestAlert = async function () {
     body: JSON.stringify({ action: "NOTIFY", message: msg })
   });
   if (res.ok) showToast("Displayed native desktop notification!", "success");
+};
+
+window.unblockAppPolicy = async function (policyId, appName) {
+  await apiFetch("/apps/control", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ appName, action: "UNBLOCK_APP" })
+  });
+  if (policyId) {
+    await apiFetch(`/policies/${policyId}`, { method: "DELETE" });
+  }
+  await Promise.all([fetchPolicies(), fetchWebsitesAnalytics(true), fetchRunningApps(true)]);
+  showToast(`🔓 Unblocked & restored '${appName}'`, "success");
 };
 
 window.createAppShieldPolicy = async function (appName, minutes) {
@@ -1422,7 +1472,7 @@ function renderPoliciesList() {
             <input type="checkbox" ${isEnabled ? "checked" : ""} onchange="window.togglePolicy('${pol.id}')">
             <span class="slider"></span>
           </label>
-          <button class="btn btn-sm btn-outline" style="color: #ef4444; border-color: rgba(239,68,68,0.25);" onclick="window.deletePolicy('${pol.id}')" title="Delete Policy">&times;</button>
+          <button class="btn btn-sm btn-outline" style="color: #ef4444; border-color: rgba(239,68,68,0.25);" onclick="window.deletePolicy('${pol.id}', true)" title="Unblock / Remove Policy">Unblock</button>
         </div>
       </div>`;
   }).join("");

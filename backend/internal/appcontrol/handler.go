@@ -169,6 +169,7 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		mode         string
 	}
 	policyByApp := make(map[string]policyMatch)
+	displayByClean := make(map[string]string)
 
 	if h.db != nil {
 		uRows, err := h.db.QueryContext(r.Context(), `
@@ -189,7 +190,7 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		}
 
 		pRows, err := h.db.QueryContext(r.Context(), `
-			SELECT p.id, p.name, p.limit_seconds, p.enforcement_mode, LOWER(pt.target_value)
+			SELECT p.id, p.name, p.limit_seconds, p.enforcement_mode, pt.target_value
 			FROM policies p
 			JOIN policy_targets pt ON pt.policy_id = p.id
 			WHERE p.user_id = $1 AND p.is_enabled = 1 AND UPPER(pt.target_type) = 'APP'
@@ -197,19 +198,22 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			defer pRows.Close()
 			for pRows.Next() {
-				var pid, pname, mode, target string
+				var pid, pname, mode, origTarget string
 				var limit int
-				if err := pRows.Scan(&pid, &pname, &limit, &mode, &target); err == nil {
-					clean := strings.TrimSuffix(strings.TrimSpace(target), ".app")
+				if err := pRows.Scan(&pid, &pname, &limit, &mode, &origTarget); err == nil {
+					clean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(origTarget)), ".app")
 					policyByApp[clean] = policyMatch{id: pid, name: pname, limitSeconds: limit, mode: mode}
+					displayByClean[clean] = strings.TrimSuffix(strings.TrimSpace(origTarget), ".app")
 				}
 			}
 		}
 	}
 
-	items := make([]RunningAppItem, 0, len(appNames))
+	items := make([]RunningAppItem, 0, len(appNames)+len(policyByApp))
+	addedClean := make(map[string]bool)
 	for _, name := range appNames {
 		clean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".app")
+		addedClean[clean] = true
 		secs := usageByApp[clean]
 		pol, hasPol := policyByApp[clean]
 		isBlocked := hasPol && strings.ToUpper(pol.mode) != "ALLOW" && (pol.limitSeconds == 0 || secs >= pol.limitSeconds)
@@ -222,6 +226,30 @@ func (h *Handler) ListRunningApps(w http.ResponseWriter, r *http.Request) {
 			IsBlocked:     isBlocked,
 			IsFrontmost:   strings.EqualFold(name, frontmost),
 			IsProtected:   isProtectedApp(name),
+			PolicyID:      pol.id,
+			PolicyName:    pol.name,
+			LimitSeconds:  pol.limitSeconds,
+		})
+	}
+
+	// Include stopped/quit apps that still have an active APP shield policy so users can Unblock or Launch them
+	for clean, pol := range policyByApp {
+		if addedClean[clean] {
+			continue
+		}
+		origName := displayByClean[clean]
+		if origName == "" {
+			origName = clean
+		}
+		secs := usageByApp[clean]
+		items = append(items, RunningAppItem{
+			Name:          origName,
+			Category:      categorizeApp(origName) + " (Stopped)",
+			FormattedTime: formatDuration(secs),
+			TotalSeconds:  secs,
+			IsBlocked:     strings.ToUpper(pol.mode) != "ALLOW",
+			IsFrontmost:   false,
+			IsProtected:   isProtectedApp(origName),
 			PolicyID:      pol.id,
 			PolicyName:    pol.name,
 			LimitSeconds:  pol.limitSeconds,
@@ -295,6 +323,25 @@ func (h *Handler) ControlApp(w http.ResponseWriter, r *http.Request) {
 			_ = exec.CommandContext(ctx, "osascript", "-e", script).Run()
 		}
 		details = fmt.Sprintf("Hid application window '%s'", appName)
+
+	case "UNHIDE_APP", "RESUME_APP", "UNBLOCK_APP":
+		if appName == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "appName is required"})
+			return
+		}
+		if action == "UNBLOCK_APP" && h.db != nil {
+			cleanTarget := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(appName)), ".app")
+			_, _ = h.db.ExecContext(r.Context(), `
+				DELETE FROM policies WHERE user_id = $1 AND id IN (
+					SELECT policy_id FROM policy_targets WHERE UPPER(target_type) = 'APP' AND LOWER(REPLACE(target_value, '.app', '')) = $2
+				)
+			`, claims.UserID.String(), cleanTarget)
+		}
+		if runtime.GOOS == "darwin" {
+			script := fmt.Sprintf(`tell application "System Events" to if exists process "%s" then set visible of process "%s" to true`, sanitizeAppleScriptStr(appName), sanitizeAppleScriptStr(appName))
+			_ = exec.CommandContext(ctx, "osascript", "-e", script).Run()
+		}
+		details = fmt.Sprintf("Restored visibility & unblocked '%s'", appName)
 
 	case "QUIT_APP":
 		if appName == "" {
