@@ -260,6 +260,20 @@ func initSQLiteSchema(db *sql.DB) error {
 		response_json TEXT NOT NULL,
 		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
+
+	CREATE TABLE IF NOT EXISTS time_extension_requests (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		device_id TEXT NOT NULL,
+		device_name TEXT NOT NULL,
+		target_value TEXT NOT NULL,
+		requested_minutes INTEGER NOT NULL DEFAULT 15,
+		reason TEXT,
+		status TEXT NOT NULL DEFAULT 'PENDING',
+		granted_minutes INTEGER NOT NULL DEFAULT 0,
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		decided_at DATETIME
+	);
 	`
 	_, err := db.Exec(schema)
 	if err != nil {
@@ -268,6 +282,8 @@ func initSQLiteSchema(db *sql.DB) error {
 
 	// Automated column migrations for existing SQLite databases
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'PERSONAL';")
+	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN group_name TEXT NOT NULL DEFAULT 'General';")
+	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN active_target TEXT NOT NULL DEFAULT '';")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN is_managed INTEGER NOT NULL DEFAULT 0;")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN policy_version INTEGER NOT NULL DEFAULT 1;")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN client_type TEXT DEFAULT 'EXTENSION';")
@@ -471,6 +487,20 @@ func initPostgresSchema(db *sql.DB) error {
 		response_json TEXT NOT NULL,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	);
+
+	CREATE TABLE IF NOT EXISTS time_extension_requests (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		device_id VARCHAR(100) NOT NULL,
+		device_name VARCHAR(120) NOT NULL,
+		target_value VARCHAR(255) NOT NULL,
+		requested_minutes INT NOT NULL DEFAULT 15,
+		reason TEXT,
+		status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+		granted_minutes INT NOT NULL DEFAULT 0,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		decided_at TIMESTAMPTZ
+	);
 	`
 	_, err := db.Exec(schema)
 	if err != nil {
@@ -478,6 +508,8 @@ func initPostgresSchema(db *sql.DB) error {
 	}
 
 	// Automated column additions for Postgres if migrating from Phase 1
+	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN IF NOT EXISTS group_name VARCHAR(60) DEFAULT 'General';")
+	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN IF NOT EXISTS active_target VARCHAR(255) DEFAULT '';")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_type VARCHAR(30) DEFAULT 'EXTENSION';")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN IF NOT EXISTS app_version VARCHAR(30) DEFAULT '1.0.0';")
 	_, _ = db.Exec("ALTER TABLE devices ADD COLUMN IF NOT EXISTS protection_state VARCHAR(30) DEFAULT 'PROTECTED';")

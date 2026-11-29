@@ -1,0 +1,207 @@
+package com.focusguard.app
+
+import java.util.Calendar
+import java.util.Locale
+
+/**
+ * A recurring block window.
+ * [days] is a bitmask (bit 0 = Monday ... bit 6 = Sunday).
+ * [startMin]/[endMin] are minutes after midnight; if endMin < startMin the window runs past midnight.
+ */
+data class Schedule(
+    val id: Long,
+    val name: String,
+    val days: Int,
+    val startMin: Int,
+    val endMin: Int,
+    val enabled: Boolean = true
+)
+
+/**
+ * Pure, Android-free rules for FocusGuard so they can be unit tested on the JVM.
+ */
+object FocusLogic {
+
+    /** Screens that let someone switch FocusGuard off or uninstall it. */
+    val PROTECTED_PACKAGES: Set<String> = setOf(
+        "com.android.settings",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller"
+    )
+
+    val SOCIAL_APPS: Set<String> = setOf(
+        "com.facebook.katana",
+        "com.facebook.lite",
+        "com.instagram.android",
+        "com.instagram.barcelona",
+        "com.twitter.android",
+        "com.snapchat.android",
+        "com.reddit.frontpage",
+        "com.pinterest",
+        "com.discord"
+    )
+
+    val VIDEO_APPS: Set<String> = setOf(
+        "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.trill",
+        "com.google.android.youtube",
+        "com.netflix.mediaclient"
+    )
+
+    /** Well-known distraction apps offered by the "Common" shortcut. */
+    val COMMON_DISTRACTIONS: Set<String> = SOCIAL_APPS + VIDEO_APPS
+
+    const val MIN_CUSTOM_MINUTES = 1
+    const val MAX_CUSTOM_MINUTES = 240
+
+    /** A session can be paused once, for at most this long, then it resumes by itself. */
+    const val PAUSE_MAX_MILLIS = 5 * 60_000L
+
+    // ---- timed sessions -------------------------------------------------------------------
+
+    /** Parses the custom-duration field; null unless it is a whole number from 1 to 240. */
+    fun parseCustomMinutes(text: String): Int? =
+        text.trim().toIntOrNull()?.takeIf { it in MIN_CUSTOM_MINUTES..MAX_CUSTOM_MINUTES }
+
+    /**
+     * When the session ends, taking a pause into account. While paused the end moves forward
+     * one-for-one with the clock (so the remaining time stands still); once the pause has run
+     * its maximum the end stops moving. 0 means there is no session.
+     */
+    fun effectiveEnd(sessionEndMillis: Long, pauseStartMillis: Long, nowMillis: Long): Long {
+        if (sessionEndMillis <= 0L) return 0L
+        if (pauseStartMillis <= 0L) return sessionEndMillis
+        return sessionEndMillis + (nowMillis - pauseStartMillis).coerceIn(0L, PAUSE_MAX_MILLIS)
+    }
+
+    fun isPaused(pauseStartMillis: Long, nowMillis: Long): Boolean =
+        pauseStartMillis > 0L && nowMillis - pauseStartMillis < PAUSE_MAX_MILLIS
+
+    /** True while a timed session exists, including while it is paused. */
+    fun isSessionRunning(sessionEndMillis: Long, pauseStartMillis: Long, nowMillis: Long): Boolean =
+        effectiveEnd(sessionEndMillis, pauseStartMillis, nowMillis) > nowMillis
+
+    /**
+     * Apps are blocked while always-on is on, a schedule window is open, or a timed session
+     * is running and not paused.
+     */
+    fun isActive(
+        alwaysOn: Boolean,
+        sessionEndMillis: Long,
+        pauseStartMillis: Long,
+        nowMillis: Long,
+        scheduleActive: Boolean = false
+    ): Boolean = alwaysOn || scheduleActive ||
+        (isSessionRunning(sessionEndMillis, pauseStartMillis, nowMillis) &&
+            !isPaused(pauseStartMillis, nowMillis))
+
+    fun remainingMillis(sessionEndMillis: Long, nowMillis: Long): Long =
+        (sessionEndMillis - nowMillis).coerceAtLeast(0L)
+
+    /** 0f at the start of a session, 1f when it is over. */
+    fun progress(sessionLengthMillis: Long, remainingMillis: Long): Float {
+        if (sessionLengthMillis <= 0L) return 0f
+        val done = 1f - remainingMillis.toFloat() / sessionLengthMillis.toFloat()
+        return done.coerceIn(0f, 1f)
+    }
+
+    /** mm:ss, or h:mm:ss once an hour or more is left. Rounds partial seconds up. */
+    fun formatClock(millis: Long): String {
+        val totalSeconds = (millis.coerceAtLeast(0L) + 999L) / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
+    /** "45m" or "1h 25m" for stats. */
+    fun formatMinutes(totalMinutes: Int): String {
+        val m = totalMinutes.coerceAtLeast(0)
+        return if (m < 60) "${m}m" else if (m % 60 == 0) "${m / 60}h" else "${m / 60}h ${m % 60}m"
+    }
+
+    fun shouldBlock(
+        packageName: String,
+        blockedApps: Set<String>,
+        protectSettings: Boolean,
+        ownPackage: String
+    ): Boolean {
+        if (packageName == ownPackage) return false
+        if (packageName in blockedApps) return true
+        return protectSettings && packageName in PROTECTED_PACKAGES
+    }
+
+    // ---- schedules ------------------------------------------------------------------------
+
+    const val ALL_DAYS = 0b1111111
+    const val WEEKDAYS = 0b0011111
+    const val WEEKEND = 0b1100000
+
+    val DAY_LETTERS = listOf("M", "T", "W", "T", "F", "S", "S")
+    private val DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+    /** Calendar.DAY_OF_WEEK (Sunday = 1) to our index (Monday = 0). */
+    fun dayIndexOf(calendarDayOfWeek: Int): Int = (calendarDayOfWeek + 5) % 7
+
+    fun dayIndexAt(millis: Long): Int {
+        val c = Calendar.getInstance().apply { timeInMillis = millis }
+        return dayIndexOf(c.get(Calendar.DAY_OF_WEEK))
+    }
+
+    fun minuteOfDayAt(millis: Long): Int {
+        val c = Calendar.getInstance().apply { timeInMillis = millis }
+        return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+    }
+
+    private fun runsOn(s: Schedule, day: Int): Boolean = (s.days and (1 shl day)) != 0
+
+    fun isScheduleActive(s: Schedule, day: Int, minute: Int): Boolean {
+        if (!s.enabled || s.days == 0 || s.startMin == s.endMin) return false
+        return if (s.startMin < s.endMin) {
+            runsOn(s, day) && minute >= s.startMin && minute < s.endMin
+        } else {
+            // Overnight: starts on a listed day and spills into the next morning.
+            (runsOn(s, day) && minute >= s.startMin) ||
+                (runsOn(s, (day + 6) % 7) && minute < s.endMin)
+        }
+    }
+
+    fun activeSchedule(list: List<Schedule>, day: Int, minute: Int): Schedule? =
+        list.firstOrNull { isScheduleActive(it, day, minute) }
+
+    /**
+     * Minutes from now until the "any schedule active" state flips, scanning one week ahead.
+     * Null when no schedule would ever change anything.
+     */
+    fun minutesUntilScheduleChange(list: List<Schedule>, day: Int, minute: Int): Int? {
+        if (list.none { it.enabled && it.days != 0 && it.startMin != it.endMin }) return null
+        val current = activeSchedule(list, day, minute) != null
+        for (step in 1..(7 * 1440)) {
+            val total = minute + step
+            val d = (day + total / 1440) % 7
+            val m = total % 1440
+            if ((activeSchedule(list, d, m) != null) != current) return step
+        }
+        return null
+    }
+
+    /** "9:30 AM" style label for a minute-of-day value. */
+    fun formatMinuteOfDay(minute: Int): String {
+        val m = ((minute % 1440) + 1440) % 1440
+        val h24 = m / 60
+        val h12 = if (h24 % 12 == 0) 12 else h24 % 12
+        return String.format(Locale.US, "%d:%02d %s", h12, m % 60, if (h24 < 12) "AM" else "PM")
+    }
+
+    fun daysLabel(mask: Int): String = when (mask and ALL_DAYS) {
+        0 -> "No days"
+        ALL_DAYS -> "Every day"
+        WEEKDAYS -> "Weekdays"
+        WEEKEND -> "Weekends"
+        else -> DAY_NAMES.filterIndexed { i, _ -> (mask and (1 shl i)) != 0 }.joinToString(", ")
+    }
+}

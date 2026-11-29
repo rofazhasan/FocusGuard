@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
 	"github.com/focusguard/focusguard/backend/internal/auth"
 	"github.com/focusguard/focusguard/backend/pkg/logger"
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -327,24 +327,55 @@ func (c *Client) readPump(h *Hub) {
 			msgType, _ := raw["type"].(string)
 			platform, _ := raw["platform"].(string)
 			devIDStr, _ := raw["deviceId"].(string)
-			if msgType == "HEARTBEAT" || platform == "WEB_EXTENSION" {
+			devNameStr, _ := raw["deviceName"].(string)
+			activeTarget, _ := raw["activeTarget"].(string)
+			if msgType == "HEARTBEAT" || platform == "WEB_EXTENSION" || platform == "BROWSER_EXTENSION" {
 				h.UpdateExtensionHeartbeat(c.UserID)
 			}
+			h.mu.Lock()
+			db := h.db
+			h.mu.Unlock()
+
+			if db != nil && devIDStr != "" {
+				if msgType == "HEARTBEAT" {
+					_, _ = db.Exec(`UPDATE devices SET last_seen_at = CURRENT_TIMESTAMP, status = 'ACTIVE', active_target = COALESCE(NULLIF($1, ''), active_target) WHERE id = $2`,
+						activeTarget, devIDStr)
+					if activeTarget != "" {
+						h.BroadcastToUser(c.UserID, EventMessage{
+							Event: "DEVICE_HEARTBEAT",
+							Payload: map[string]interface{}{
+								"deviceId":     devIDStr,
+								"activeTarget": activeTarget,
+								"timestamp":    time.Now().UTC().Unix(),
+							},
+						})
+					}
+				}
+			}
+
 			if platform == "WEB_EXTENSION" || msgType == "REGISTER_DEVICE" {
-				h.mu.Lock()
-				db := h.db
-				h.mu.Unlock()
 				if db != nil {
 					targetID := devIDStr
 					if targetID == "" {
 						targetID = "5028eea4-8da8-431a-91c7-d637a6837f9f"
 					}
-					_, err := db.Exec(`INSERT INTO devices (id, user_id, device_name, platform, client_type, os_version, status, role, policy_version, created_at, updated_at)
-					                VALUES ($1, $2, 'Google Chrome Extension', 'WEB_EXTENSION', 'EXTENSION', 'Chrome MV3', 'ACTIVE', 'MANAGED', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-					                ON CONFLICT(id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP, status = 'ACTIVE'`,
-						targetID, c.UserID.String())
+					if devNameStr == "" {
+						if platform == "WEB_EXTENSION" || platform == "BROWSER_EXTENSION" {
+							devNameStr = "Google Chrome Extension"
+						} else {
+							devNameStr = "Managed Companion Node"
+						}
+					}
+					platVal := platform
+					if platVal == "" {
+						platVal = "WEB_EXTENSION"
+					}
+					_, err := db.Exec(`INSERT INTO devices (id, user_id, device_name, platform, client_type, os_version, status, role, protection_state, policy_version, active_target, last_seen_at, created_at)
+					                VALUES ($1, $2, $3, $4, 'EXTENSION', 'Live Client', 'ACTIVE', 'MANAGED', 'PROTECTED', 1, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+					                ON CONFLICT(id) DO UPDATE SET last_seen_at = CURRENT_TIMESTAMP, status = 'ACTIVE', active_target = COALESCE(NULLIF($5, ''), devices.active_target)`,
+						targetID, c.UserID.String(), devNameStr, platVal, activeTarget)
 					if err != nil {
-						logger.Error("Failed to register/update extension device", "error", err)
+						logger.Error("Failed to register/update live WS device", "error", err)
 					}
 				}
 			}

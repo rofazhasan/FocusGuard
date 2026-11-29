@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/focusguard/focusguard/backend/internal/events"
 	"github.com/focusguard/focusguard/backend/internal/policies"
 	"github.com/focusguard/focusguard/backend/pkg/logger"
+	"github.com/google/uuid"
 )
 
 type ActivityCollector struct {
@@ -145,6 +145,9 @@ func (c *ActivityCollector) sampleAndRecord(now time.Time) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
+		// Update host device active_target & last_seen_at
+		_, _ = c.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = CURRENT_TIMESTAMP, status = 'ACTIVE', active_target = $1 WHERE id = $2`, target, deviceID.String())
+
 		upsertQ := `INSERT INTO usage_aggregates (id, user_id, device_id, target_value, date, total_duration_seconds, updated_at)
 		            VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
 		            ON CONFLICT (user_id, device_id, target_value, date)
@@ -158,7 +161,7 @@ func (c *ActivityCollector) sampleAndRecord(now time.Time) {
 
 		// Evaluate policies for this target
 		var currentTotal int
-		queryTotal := `SELECT SUM(total_duration_seconds) FROM usage_aggregates WHERE user_id = $1 AND date = $2 AND target_value = $3`
+		queryTotal := `SELECT COALESCE(SUM(total_duration_seconds), 0) FROM usage_aggregates WHERE user_id = $1 AND date = $2 AND LOWER(target_value) = LOWER($3)`
 		_ = c.db.QueryRowContext(ctx, queryTotal, userID.String(), todayStr, target).Scan(&currentTotal)
 
 		policyQ := `SELECT p.id, p.name, p.limit_seconds, p.enforcement_mode, p.is_enabled, pt.target_type, pt.target_value
@@ -169,12 +172,23 @@ func (c *ActivityCollector) sampleAndRecord(now time.Time) {
 		if err == nil {
 			defer prows.Close()
 			for prows.Next() {
+				var pIDStr string
 				var p policies.Policy
 				var pt policies.PolicyTarget
 				var isEnabledInt int
-				if err := prows.Scan(&p.ID, &p.Name, &p.LimitSeconds, &p.EnforcementMode, &isEnabledInt, &pt.TargetType, &pt.TargetValue); err == nil {
+				if err := prows.Scan(&pIDStr, &p.Name, &p.LimitSeconds, &p.EnforcementMode, &isEnabledInt, &pt.TargetType, &pt.TargetValue); err == nil {
+					p.ID, _ = uuid.Parse(pIDStr)
 					p.IsEnabled = (isEnabledInt == 1)
 					if c.evaluator.IsTargetMatched(pt, target) && c.evaluator.IsLimitExceeded(p, currentTotal) {
+						// Enforce native macOS App Shield if target is a desktop application
+						if strings.EqualFold(string(pt.TargetType), "APP") && appName != "" && strings.EqualFold(appName, target) {
+							c.enforceMacOSAppShield(appName, p.Name)
+						}
+
+						// Record blocked event
+						_, _ = c.db.ExecContext(ctx, `INSERT INTO blocked_events (id, user_id, device_id, policy_id, target_value, timestamp) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)`,
+							uuid.New().String(), userID.String(), deviceID.String(), p.ID.String(), target)
+
 						// Limit reached! Broadcast event
 						if c.wsHub != nil {
 							c.wsHub.BroadcastToUser(userID, events.EventMessage{
@@ -330,6 +344,21 @@ func (c *ActivityCollector) forceTerminateBrowser(appName string) {
 		script := fmt.Sprintf(`tell application "%s" to quit`, appName)
 		_ = exec.Command("osascript", "-e", script).Run()
 	}
+}
+
+func (c *ActivityCollector) enforceMacOSAppShield(appName, policyName string) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	lower := strings.ToLower(strings.TrimSpace(appName))
+	switch lower {
+	case "finder", "terminal", "iterm", "iterm2", "warp", "code", "visual studio code", "cursor", "antigravity", "xcode", "system settings", "activity monitor":
+		return // Never hide/quit core system or IDE apps
+	}
+	hideScript := fmt.Sprintf(`tell application "System Events" to set visible of process %q to false`, appName)
+	_ = exec.Command("osascript", "-e", hideScript).Run()
+	notifyScript := fmt.Sprintf(`display notification %q with title "FocusGuard App Shield"`, fmt.Sprintf("%s is restricted by policy '%s'.", appName, policyName))
+	_ = exec.Command("osascript", "-e", notifyScript).Run()
 }
 
 func (c *ActivityCollector) detectActiveTarget(appName string) string {

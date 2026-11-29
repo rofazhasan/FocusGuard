@@ -168,7 +168,7 @@ async function redirectToBlockPage(tabId, urlOrDomain, evalResult) {
           resourceTypes: ['main_frame']
         }
       }]
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   const devId = await getOrCreateDeviceId();
@@ -192,10 +192,10 @@ async function redirectToBlockPage(tabId, urlOrDomain, evalResult) {
   });
 
   // Attempt immediate flush if online
-  flushOfflineEvents().catch(() => {});
+  flushOfflineEvents().catch(() => { });
 
   if (typeof chrome !== 'undefined' && chrome.tabs && tabId) {
-    chrome.tabs.update(tabId, { url: blockUrl }).catch(() => {});
+    chrome.tabs.update(tabId, { url: blockUrl }).catch(() => { });
   }
 }
 
@@ -392,7 +392,7 @@ function scheduleReconnect() {
  */
 async function connectWebSocket() {
   if (wsConnection) {
-    try { wsConnection.close(); } catch (e) {}
+    try { wsConnection.close(); } catch (e) { }
   }
 
   try {
@@ -453,8 +453,8 @@ async function connectWebSocket() {
           await policyCache.setFocusSession(null);
         } else if (eventName === 'LIMIT_REACHED') {
           policyEngine.updateUsage(data.targetValue, data.limitSeconds || 1800);
-          if (sessionTracker.currentTabId && sessionTracker.currentDomain && 
-              DomainMatcher.isDomainMatch(sessionTracker.currentDomain, data.targetValue)) {
+          if (sessionTracker.currentTabId && sessionTracker.currentDomain &&
+            DomainMatcher.isDomainMatch(sessionTracker.currentDomain, data.targetValue)) {
             const evalResult = policyEngine.evaluate(sessionTracker.currentDomain);
             redirectToBlockPage(sessionTracker.currentTabId, sessionTracker.currentDomain, evalResult);
           }
@@ -468,6 +468,32 @@ async function connectWebSocket() {
               await applyRemoteLockdown(data);
             } else if (cmdType === 'RESUME_APP' || cmdType === 'UNLOCK_DEVICE') {
               await removeRemoteLockdown(data);
+            } else if (cmdType === 'SEND_MESSAGE') {
+              const msgText = data?.payload?.message || 'Please check in with your FocusGuard controller.';
+              if (typeof chrome !== 'undefined' && chrome.notifications) {
+                chrome.notifications.create({
+                  type: 'basic',
+                  iconUrl: '../icons/icon128.png',
+                  title: 'FocusGuard Remote Message',
+                  message: msgText
+                });
+              }
+              if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', 'Displayed notification to browser user');
+            } else if (cmdType === 'OPEN_URL' && data?.payload?.url) {
+              if (typeof chrome !== 'undefined' && chrome.tabs) {
+                chrome.tabs.create({ url: data.payload.url });
+              }
+              if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', 'Opened URL in browser');
+            } else if (cmdType === 'REMOTE_FOCUS_START') {
+              const mins = data?.payload?.durationMinutes || 30;
+              policyEngine.setFocusSession({
+                isActive: true,
+                name: 'Remote Controller Focus',
+                durationMinutes: mins,
+                allowedDomains: ['github.com', 'stackoverflow.com', 'scholar.google.com']
+              });
+              await policyCache.setFocusSession(policyEngine.focusSession);
+              if (data.commandId) acknowledgeCommand(data.commandId, 'SUCCEEDED', `Activated ${mins}m remote focus`);
             }
           }
         }
@@ -486,9 +512,9 @@ async function connectWebSocket() {
 async function applyRemoteLockdown(data) {
   console.log('[FocusGuard Extension] 🚨 EXECUTING ADMIN EMERGENCY APP STOP...');
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-    await chrome.storage.local.set({ 
-      fg_emergency_lockdown: true, 
-      fg_lockdown_reason: data?.payload?.message || 'Emergency App Stop by Administrator' 
+    await chrome.storage.local.set({
+      fg_emergency_lockdown: true,
+      fg_lockdown_reason: data?.payload?.message || 'Emergency App Stop by Administrator'
     });
   }
 
@@ -546,7 +572,7 @@ async function removeRemoteLockdown(data) {
         removeRuleIds: [999999],
         addRules: []
       });
-    } catch (err) {}
+    } catch (err) { }
   }
 
   await fetchPoliciesFromServer();
@@ -584,9 +610,9 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
     const store = await chrome.storage.local.get(['fg_emergency_lockdown']);
     if (store && store.fg_emergency_lockdown) {
-      redirectToBlockPage(details.tabId, url, { 
-        reason: 'Emergency App Stop by Administrator', 
-        policyName: 'Admin Remote Lockdown' 
+      redirectToBlockPage(details.tabId, url, {
+        reason: 'Emergency App Stop by Administrator',
+        policyName: 'Admin Remote Lockdown'
       });
       return;
     }
@@ -711,8 +737,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect)
       const tabId = port.sender?.tab?.id;
       if (!tabId || !msg || !msg.url) return;
 
-      const normDomain = typeof DomainMatcher !== 'undefined' 
-        ? DomainMatcher.normalizeDomain(msg.hostname || msg.url) 
+      const normDomain = typeof DomainMatcher !== 'undefined'
+        ? DomainMatcher.normalizeDomain(msg.hostname || msg.url)
         : (msg.hostname || 'unknown');
 
       if (msg.type === 'PAGE_ACTIVE_TICK') {
@@ -724,7 +750,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect)
           const blockUrl = buildBlockPageUrl(normDomain, evalResult);
           try {
             port.postMessage({ type: 'ENFORCE_BLOCK', blockUrl });
-          } catch (e) {}
+          } catch (e) { }
           redirectToBlockPage(tabId, msg.url, evalResult);
         }
       } else if (msg.type === 'SPA_NAVIGATION') {
@@ -733,7 +759,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect)
           const blockUrl = buildBlockPageUrl(normDomain, evalResult);
           try {
             port.postMessage({ type: 'ENFORCE_BLOCK', blockUrl });
-          } catch (e) {}
+          } catch (e) { }
           redirectToBlockPage(tabId, msg.url, evalResult);
         }
       }
@@ -749,6 +775,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
         const devId = await getOrCreateDeviceId();
         const cached = await policyCache.getStoredData();
         const stored = await chrome.storage.local.get(['fg_pairing_status', 'focusguard_device_name', 'focusguard_token']);
+        const domain = request.domain ? DomainMatcher.normalizeDomain(request.domain) : '';
+        const evalRes = domain ? policyEngine.evaluate(domain) : null;
+        const usedSeconds = domain ? policyEngine.getUsedSeconds(domain, null) : 0;
         sendResponse({
           deviceId: devId,
           deviceName: stored.focusguard_device_name || 'Browser Extension',
@@ -757,16 +786,49 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
           policyVersion: currentPolicyVersion,
           policiesCount: (cached.policies || []).length,
           offlineQueueSize: (cached.offlineQueue || []).length,
-          focusSession: cached.focusSession
+          focusSession: cached.focusSession,
+          domainEval: evalRes,
+          domainUsedSeconds: usedSeconds
         });
       })();
       return true; // Keep async channel open
+    }
+
+    if (request.type === 'REQUEST_EXTRA_TIME') {
+      (async () => {
+        try {
+          const token = await getOrFetchAuthToken();
+          const devId = await getOrCreateDeviceId();
+          const stored = await chrome.storage.local.get(['focusguard_device_name']);
+          const devName = stored.focusguard_device_name || 'Chrome Extension';
+          const res = await fetch(`${API_BASE}/requests/extension`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+            },
+            body: JSON.stringify({
+              deviceId: devId,
+              deviceName: devName,
+              targetValue: request.target || 'Restricted Domain',
+              requestedMinutes: request.minutes || 15,
+              reason: request.reason || 'Requested +15m from browser block screen'
+            })
+          });
+          sendResponse({ success: res.ok });
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
     }
 
     if (request.type === 'SUBMIT_PAIRING_CODE') {
       (async () => {
         try {
           const devId = await getOrCreateDeviceId();
+          const stored = await chrome.storage.local.get(['focusguard_device_name']);
+          const devName = stored.focusguard_device_name || 'Browser Extension (Chrome)';
           let code = (request.code || '').trim().toUpperCase().replace(/\s+/g, '').replace(/_/g, '');
           if (code.startsWith('FG') && !code.startsWith('FG-')) {
             code = 'FG-' + code.slice(2);

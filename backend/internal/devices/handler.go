@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/focusguard/focusguard/backend/internal/auth"
 	"github.com/focusguard/focusguard/backend/internal/events"
 	"github.com/focusguard/focusguard/backend/pkg/apierror"
 	"github.com/focusguard/focusguard/backend/pkg/logger"
 	"github.com/focusguard/focusguard/backend/pkg/requestid"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type Handler struct {
@@ -136,8 +136,8 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	devicesList := []Device{}
 
 	if h.db != nil {
-		query := `SELECT id, user_id, device_name, platform, client_type, os_version, app_version, status, protection_state, policy_version, last_seen_at, created_at, revoked_at
-		          FROM devices WHERE user_id = $1 ORDER BY created_at DESC`
+		query := `SELECT id, user_id, device_name, platform, COALESCE(client_type, 'EXTENSION'), os_version, COALESCE(app_version, '1.0.0'), COALESCE(role, 'PERSONAL'), COALESCE(group_name, 'General'), COALESCE(active_target, ''), status, COALESCE(protection_state, 'PROTECTED'), policy_version, last_seen_at, created_at, revoked_at
+		          FROM devices WHERE user_id = $1 AND status != 'REVOKED' ORDER BY created_at DESC`
 		rows, err := h.db.QueryContext(r.Context(), query, claims.UserID.String())
 		if err != nil {
 			logger.Error("Failed to query devices", "error", err)
@@ -148,25 +148,13 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 
 		now := time.Now().UTC()
 		for rows.Next() {
-			var idStr, userIDStr, devNameStr, platStr, clientStr, statStr, protStr string
+			var idStr, userIDStr, devNameStr, platStr, clientStr, roleStr, groupStr, activeTargStr, statStr, protStr string
 			var appVer, osVer sql.NullString
 			var polVer int
 			var lastSeen, createdAt time.Time
 			var revokedAt sql.NullTime
 
-			if err := rows.Scan(&idStr, &userIDStr, &devNameStr, &platStr, &clientStr, &osVer, &appVer, &statStr, &protStr, &polVer, &lastSeen, &createdAt, &revokedAt); err != nil {
-				// Fallback scan for backward-compatible column set
-				var d Device
-				var idFallback, uidFallback, platFallback, statusFallback string
-				if fErr := rows.Scan(&idFallback, &uidFallback, &d.DeviceName, &platFallback, &d.OSVersion, &statusFallback, &d.LastSeenAt, &d.CreatedAt); fErr == nil {
-					d.ID, _ = uuid.Parse(idFallback)
-					d.UserID, _ = uuid.Parse(uidFallback)
-					d.Platform = PlatformType(platFallback)
-					d.Status = DeviceStatus(statusFallback)
-					d.ProtectionState = "PROTECTED"
-					d.PolicyVersion = 1
-					devicesList = append(devicesList, d)
-				}
+			if err := rows.Scan(&idStr, &userIDStr, &devNameStr, &platStr, &clientStr, &osVer, &appVer, &roleStr, &groupStr, &activeTargStr, &statStr, &protStr, &polVer, &lastSeen, &createdAt, &revokedAt); err != nil {
 				continue
 			}
 
@@ -176,6 +164,9 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 				ClientType:      ClientType(clientStr),
 				OSVersion:       osVer.String,
 				AppVersion:      appVer.String,
+				Role:            roleStr,
+				GroupName:       groupStr,
+				ActiveTarget:    activeTargStr,
 				Status:          DeviceStatus(statStr),
 				ProtectionState: protStr,
 				PolicyVersion:   polVer,
@@ -238,8 +229,14 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Update heartbeat in DB
-		updateQ := `UPDATE devices SET last_seen_at = $1, status = 'ACTIVE' WHERE id = $2`
-		_, _ = h.db.ExecContext(r.Context(), updateQ, now, deviceIDStr)
+		activeTarget := ""
+		if req.HealthMetadata != nil {
+			if at, ok := req.HealthMetadata["activeTarget"].(string); ok {
+				activeTarget = at
+			}
+		}
+		updateQ := `UPDATE devices SET last_seen_at = $1, status = 'ACTIVE', active_target = COALESCE(NULLIF($2, ''), active_target) WHERE id = $3`
+		_, _ = h.db.ExecContext(r.Context(), updateQ, now, activeTarget, deviceIDStr)
 	} else {
 		currentStatus = "ACTIVE"
 		policyVersion = 1
@@ -258,6 +255,43 @@ func (h *Handler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (h *Handler) UpdateDevice(w http.ResponseWriter, r *http.Request) {
+	reqID := requestid.FromContext(r.Context())
+	claims, ok := auth.GetUserClaims(r.Context())
+	if !ok {
+		apierror.Write(w, http.StatusUnauthorized, apierror.CodeAuthInvalid, "Unauthorized", reqID)
+		return
+	}
+
+	deviceIDStr := chi.URLParam(r, "id")
+	var req UpdateDeviceRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apierror.Write(w, http.StatusBadRequest, apierror.CodeValidationError, "Invalid request payload", reqID)
+		return
+	}
+
+	if h.db != nil {
+		_, err := h.db.ExecContext(r.Context(), `
+			UPDATE devices
+			SET device_name = COALESCE(NULLIF($1, ''), device_name),
+			    group_name = COALESCE(NULLIF($2, ''), group_name),
+			    role = COALESCE(NULLIF($3, ''), role)
+			WHERE id = $4 AND user_id = $5
+		`, strings.TrimSpace(req.DeviceName), strings.TrimSpace(req.GroupName), strings.TrimSpace(req.Role), deviceIDStr, claims.UserID.String())
+		if err != nil {
+			apierror.Write(w, http.StatusInternalServerError, apierror.CodeInternalError, "Database update error", reqID)
+			return
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"deviceId": deviceIDStr,
+	})
 }
 
 func (h *Handler) RevokeDevice(w http.ResponseWriter, r *http.Request) {

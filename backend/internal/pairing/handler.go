@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/focusguard/focusguard/backend/internal/auth"
 	"github.com/focusguard/focusguard/backend/internal/events"
 	"github.com/focusguard/focusguard/backend/pkg/apierror"
 	"github.com/focusguard/focusguard/backend/pkg/logger"
 	"github.com/focusguard/focusguard/backend/pkg/requestid"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type Handler struct {
@@ -100,12 +100,13 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := CreateSessionResponse{
-		SessionID:    sessionID,
-		PairingCode:  code,
-		QRPayload:    fmt.Sprintf("focusguard://pair?session=%s", sessionID.String()),
-		Status:       StatusCreated,
-		ExpiresAt:    expiresAt,
-		ExpiresInSec: 300,
+		SessionID:        sessionID,
+		PairingCode:      code,
+		QRPayload:        fmt.Sprintf("focusguard://pair?session=%s&code=%s", sessionID.String(), code),
+		Status:           StatusCreated,
+		ExpiresAt:        expiresAt,
+		ExpiresInSec:     300,
+		ExpiresInSeconds: 300,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -601,4 +602,51 @@ func (h *Handler) PollStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// 8. List Pending Approval Sessions for Authenticated Owner
+func (h *Handler) ListPendingSessions(w http.ResponseWriter, r *http.Request) {
+	reqID := requestid.FromContext(r.Context())
+	claims, ok := auth.GetUserClaims(r.Context())
+	if !ok {
+		apierror.Write(w, http.StatusUnauthorized, apierror.CodeAuthInvalid, "Unauthorized", reqID)
+		return
+	}
+
+	pending := []PairingSessionDetail{}
+	if h.db != nil {
+		rows, err := h.db.QueryContext(r.Context(), `
+			SELECT id, owner_user_id, status, requested_device_metadata, expires_at, created_at
+			FROM pairing_sessions
+			WHERE owner_user_id = $1 AND status = 'PENDING_APPROVAL' AND expires_at > CURRENT_TIMESTAMP
+			ORDER BY created_at DESC
+		`, claims.UserID.String())
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var sIDStr, oIDStr, stStr string
+				var rawMeta sql.NullString
+				var expAt, crAt time.Time
+				if err := rows.Scan(&sIDStr, &oIDStr, &stStr, &rawMeta, &expAt, &crAt); err == nil {
+					var det PairingSessionDetail
+					det.SessionID, _ = uuid.Parse(sIDStr)
+					det.OwnerUserID, _ = uuid.Parse(oIDStr)
+					det.Status = SessionStatus(stStr)
+					det.ExpiresAt = expAt
+					det.ExpiresInSec = int(time.Until(expAt).Seconds())
+					det.CreatedAt = crAt
+					if rawMeta.Valid && rawMeta.String != "" {
+						var m map[string]interface{}
+						_ = json.Unmarshal([]byte(rawMeta.String), &m)
+						det.RequestedDeviceMetadata = m
+					}
+					pending = append(pending, det)
+				}
+			}
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(pending)
 }

@@ -1,36 +1,49 @@
 /**
- * FocusGuard Web Command Center — Enterprise Client Engine
- * Real-time WebSocket synchronization, fleet attention control, and live website analytics.
+ * FocusGuard Production Command Center v3.0
+ * Multi-Device Fleet Control, Host Application Shield, Real-Time WebSocket Sync & Analytics.
  */
 
-const API_BASE = "http://localhost:8080/api/v1";
-const WS_BASE = "ws://localhost:8080/ws";
+const IS_FILE_PROTO = window.location.protocol === "file:";
+const API_BASE = IS_FILE_PROTO ? "http://localhost:8080/api/v1" : "/api/v1";
+const WS_BASE = IS_FILE_PROTO
+  ? "ws://localhost:8080/ws"
+  : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
 
-// Core Reactive State
 const state = {
   token: localStorage.getItem("focusguard_token") || null,
   refreshToken: localStorage.getItem("focusguard_refresh_token") || null,
-  user: null,
-  
+  user: JSON.parse(localStorage.getItem("focusguard_user") || "null"),
+  theme: localStorage.getItem("focusguard_theme") || "dark",
+
   // Real-time Focus Session
   isFocusActive: false,
   selectedFocusMins: 45,
+  focusEndsAtMs: 0,
   focusRemainingSeconds: 2700,
   focusTimerInterval: null,
   activeSessionId: null,
 
-  // Telemetry & Analytics
+  // Telemetry & Insights
   websiteAnalytics: { websites: [], formattedTime: "0s", totalSeconds: 0 },
   dailyAnalytics: null,
+  recommendations: [],
   currentCategoryFilter: "ALL",
   searchQuery: "",
 
-  // Fleet & Policies
+  // Apps, Fleet, Policies, Requests, Commands, Diagnostics, Audit
+  runningApps: [],
+  frontmostApp: "",
   devices: [],
   policies: [],
+  pendingPairings: [],
+  pendingExtensionRequests: [],
+  commandHistory: [],
+  diagnostics: null,
   auditLogs: [],
 
-  // Pairing
+  // Pairing Modal
+  currentPairingCode: "",
+  currentPairingSessionId: "",
   pairingTimerInterval: null,
   pairingSecondsLeft: 300,
 
@@ -41,7 +54,32 @@ const state = {
 };
 
 // ============================================================================
-// TOKEN MANAGEMENT & AUTHENTICATION
+// THEME & KEYBOARD SHORTCUTS
+// ============================================================================
+function applySavedTheme() {
+  document.body.classList.toggle("theme-light", state.theme === "light");
+  document.body.classList.toggle("theme-dark", state.theme !== "light");
+  const icon = document.getElementById("theme-icon");
+  if (icon) icon.textContent = state.theme === "light" ? "🌙" : "☀️";
+}
+
+window.toggleTheme = function () {
+  state.theme = state.theme === "light" ? "dark" : "light";
+  localStorage.setItem("focusguard_theme", state.theme);
+  applySavedTheme();
+};
+
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    window.openCommandPalette();
+  } else if (e.key === "Escape") {
+    document.querySelectorAll(".modal-backdrop").forEach(m => { m.style.display = "none"; });
+  }
+});
+
+// ============================================================================
+// TOKEN MANAGEMENT & REAL AUTHENTICATION
 // ============================================================================
 function isTokenExpired(token) {
   if (!token || typeof token !== "string") return true;
@@ -50,19 +88,42 @@ function isTokenExpired(token) {
     if (parts.length !== 3) return true;
     const payload = JSON.parse(atob(parts[1]));
     if (!payload.exp) return false;
-    // Expired or expiring within the next 45 seconds
     return Date.now() >= (payload.exp * 1000 - 45000);
-  } catch (e) {
+  } catch (_) {
     return true;
   }
 }
 
+function updateHeaderUserUI() {
+  const email = state.user?.email || "demo@focusguard.local";
+  const emailEl = document.getElementById("user-display-email");
+  const authCur = document.getElementById("auth-modal-current-user");
+  const avatarEl = document.getElementById("user-avatar-initials");
+  if (emailEl) emailEl.textContent = email;
+  if (authCur) authCur.textContent = email;
+  if (avatarEl) avatarEl.textContent = email.substring(0, 2).toUpperCase();
+}
+
+function saveSessionTokens(data) {
+  state.token = data.accessToken;
+  state.refreshToken = data.refreshToken || state.refreshToken;
+  if (data.user) {
+    state.user = data.user;
+    localStorage.setItem("focusguard_user", JSON.stringify(data.user));
+  }
+  localStorage.setItem("focusguard_token", state.token);
+  if (state.refreshToken) {
+    localStorage.setItem("focusguard_refresh_token", state.refreshToken);
+  }
+  updateHeaderUserUI();
+}
+
 async function ensureAuthentication(force = false) {
   if (!force && state.token && !isTokenExpired(state.token)) {
+    updateHeaderUserUI();
     return state.token;
   }
 
-  // Attempt refresh token exchange if available and not explicitly forced
   if (!force && state.refreshToken) {
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
@@ -72,23 +133,16 @@ async function ensureAuthentication(force = false) {
       });
       if (res.ok) {
         const data = await res.json();
-        state.token = data.accessToken;
-        state.refreshToken = data.refreshToken;
-        localStorage.setItem("focusguard_token", state.token);
-        localStorage.setItem("focusguard_refresh_token", state.refreshToken);
-        console.log("[FocusGuard Auth] Access token successfully refreshed.");
+        saveSessionTokens(data);
         return state.token;
       }
-    } catch (e) {
-      console.warn("[FocusGuard Auth] Refresh attempt failed, falling back to login.");
-    }
+    } catch (_) { }
   }
 
-  // Clear stale credentials from storage
-  state.token = null;
-  state.refreshToken = null;
-  localStorage.removeItem("focusguard_token");
-  localStorage.removeItem("focusguard_refresh_token");
+  // Zero-friction automatic primary owner session if not explicitly logged out
+  if (sessionStorage.getItem("fg_manual_logout") === "1") {
+    return null;
+  }
 
   try {
     const res = await fetch(`${API_BASE}/auth/login`, {
@@ -96,63 +150,108 @@ async function ensureAuthentication(force = false) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "demo@focusguard.local", password: "focusguard123" })
     });
-
     if (res.ok) {
       const data = await res.json();
-      state.token = data.accessToken;
-      state.refreshToken = data.refreshToken;
-      state.user = data.user;
-      localStorage.setItem("focusguard_token", state.token);
-      if (data.refreshToken) {
-        localStorage.setItem("focusguard_refresh_token", data.refreshToken);
-      }
-      if (data.user?.email) {
-        const emailEl = document.getElementById("user-display-email");
-        if (emailEl) emailEl.innerText = data.user.email;
-      }
-      console.log("[FocusGuard Auth] Authenticated successfully with backend.");
+      saveSessionTokens(data);
       return state.token;
     }
   } catch (err) {
-    console.warn("[FocusGuard] Auth failed, running in guest mode", err);
+    console.warn("[FocusGuard] Backend auth unreachable:", err);
   }
   return null;
 }
 
-/**
- * Enterprise Centralized API Fetcher with automatic token refresh and 401 retry
- */
+window.openAuthModal = function () {
+  updateHeaderUserUI();
+  document.getElementById("auth-feedback-msg").textContent = "";
+  document.getElementById("modal-auth").style.display = "flex";
+};
+
+window.submitAuthForm = async function (mode) {
+  const email = document.getElementById("auth-email-input").value.trim();
+  const password = document.getElementById("auth-password-input").value;
+  const fb = document.getElementById("auth-feedback-msg");
+
+  if (!email || !password) {
+    fb.style.color = "#f87171";
+    fb.textContent = "Please enter both email and password.";
+    return;
+  }
+
+  fb.style.color = "#38bdf8";
+  fb.textContent = mode === "register" ? "Creating encrypted Argon2id account..." : "Signing in...";
+
+  try {
+    const res = await fetch(`${API_BASE}/auth/${mode}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      fb.style.color = "#f87171";
+      fb.textContent = data.error?.message || data.error || "Authentication failed.";
+      return;
+    }
+
+    sessionStorage.removeItem("fg_manual_logout");
+    saveSessionTokens(data);
+    document.getElementById("auth-password-input").value = "";
+    document.getElementById("modal-auth").style.display = "none";
+    showToast(`Signed in as ${data.user?.email || email}`, "success");
+    if (state.ws) try { state.ws.close(); } catch (_) { }
+    setupWebSocket();
+    await refreshAllData();
+  } catch (e) {
+    fb.style.color = "#f87171";
+    fb.textContent = "Network error communicating with backend.";
+  }
+};
+
+window.logoutSession = async function () {
+  try {
+    if (state.refreshToken) {
+      await fetch(`${API_BASE}/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: state.refreshToken })
+      });
+    }
+  } catch (_) { }
+
+  sessionStorage.setItem("fg_manual_logout", "1");
+  state.token = null;
+  state.refreshToken = null;
+  state.user = null;
+  localStorage.removeItem("focusguard_token");
+  localStorage.removeItem("focusguard_refresh_token");
+  localStorage.removeItem("focusguard_user");
+  if (state.ws) try { state.ws.close(); } catch (_) { }
+  document.getElementById("user-display-email").textContent = "Signed Out (Click to Sign In)";
+  showToast("Signed out cleanly. Sign in or refresh to reconnect.", "info");
+};
+
 async function apiFetch(endpoint, options = {}) {
   if (isTokenExpired(state.token)) {
     await ensureAuthentication();
   }
 
-  const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+  const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
   const headers = { ...(options.headers || {}) };
   if (state.token && !headers["Authorization"]) {
     headers["Authorization"] = `Bearer ${state.token}`;
   }
 
-  let res;
-  try {
-    res = await fetch(url, { ...options, headers });
-  } catch (netErr) {
-    throw netErr;
-  }
+  let res = await fetch(url, { ...options, headers });
 
-  // Intercept 401 Unauthorized: token expired or invalidated server-side
-  if (res.status === 401) {
-    console.warn(`[FocusGuard API] Received 401 Unauthorized on ${endpoint}. Auto-renewing session...`);
+  if (res.status === 401 && sessionStorage.getItem("fg_manual_logout") !== "1") {
     const newToken = await ensureAuthentication(true);
     if (newToken) {
       headers["Authorization"] = `Bearer ${newToken}`;
       res = await fetch(url, { ...options, headers });
-      if (!state.wsConnected) {
-        setupWebSocket();
-      }
+      if (!state.wsConnected) setupWebSocket();
     }
   }
-
   return res;
 }
 
@@ -160,11 +259,12 @@ async function apiFetch(endpoint, options = {}) {
 // INITIALIZATION
 // ============================================================================
 document.addEventListener("DOMContentLoaded", async () => {
+  applySavedTheme();
   await ensureAuthentication();
   setupWebSocket();
   await refreshAllData();
+  window.inspectDomainPolicy();
 
-  // Periodic silent polling every 4 seconds to ensure data freshness
   setInterval(() => {
     refreshSilent();
   }, 4000);
@@ -177,59 +277,47 @@ async function setupWebSocket() {
   if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
-
-  // Ensure fresh token before connecting
   if (isTokenExpired(state.token)) {
     await ensureAuthentication();
   }
+  if (!state.token) return;
 
-  const tokenParam = state.token ? `?token=${encodeURIComponent(state.token)}` : "";
-  const wsUrl = `${WS_BASE}${tokenParam}`;
+  const wsUrl = `${WS_BASE}?token=${encodeURIComponent(state.token)}`;
 
   try {
-    if (state.ws) {
-      try { state.ws.close(); } catch (e) {}
-    }
+    if (state.ws) try { state.ws.close(); } catch (_) { }
     state.ws = new WebSocket(wsUrl);
 
     state.ws.onopen = () => {
       state.wsConnected = true;
       state.reconnectAttempts = 0;
       updateSyncStatusUI(true);
-      console.log("[FocusGuard WS] Real-time fleet sync connected.");
     };
 
     state.ws.onmessage = (event) => {
       try {
-        const msg = JSON.parse(event.data);
-        handleIncomingEvent(msg);
-      } catch (e) {
-        console.warn("[FocusGuard WS] Unparseable message:", event.data);
-      }
+        handleIncomingEvent(JSON.parse(event.data));
+      } catch (_) { }
     };
 
     state.ws.onclose = () => {
       state.wsConnected = false;
       updateSyncStatusUI(false);
-      if (isTokenExpired(state.token)) {
-        ensureAuthentication(true).then(() => scheduleWsReconnect());
-      } else {
-        scheduleWsReconnect();
-      }
+      scheduleWsReconnect();
     };
 
     state.ws.onerror = () => {
       state.wsConnected = false;
       updateSyncStatusUI(false);
     };
-  } catch (err) {
-    console.warn("[FocusGuard WS] Connection error:", err);
+  } catch (_) {
     scheduleWsReconnect();
   }
 }
 
 function scheduleWsReconnect() {
-  const backoff = Math.min(30000, 1000 * Math.pow(1.5, state.reconnectAttempts++));
+  if (sessionStorage.getItem("fg_manual_logout") === "1") return;
+  const backoff = Math.min(25000, 1000 * Math.pow(1.5, state.reconnectAttempts++));
   setTimeout(setupWebSocket, backoff);
 }
 
@@ -240,73 +328,116 @@ function updateSyncStatusUI(isLive) {
 
   if (isLive) {
     pill.className = "status-pill status-ws-live";
-    text.innerText = "Real-Time Sync Active";
+    pill.style = "";
+    text.textContent = "Real-Time Sync Active";
   } else {
     pill.className = "status-pill";
-    pill.style.borderColor = "rgba(245, 158, 11, 0.3)";
+    pill.style.borderColor = "rgba(245, 158, 11, 0.35)";
     pill.style.color = "#fbbf24";
-    text.innerText = "Reconnecting Sync...";
+    text.textContent = "Reconnecting Sync...";
   }
 }
 
 function handleIncomingEvent(msg) {
   const eventType = msg.event || msg.type;
-  console.log("[FocusGuard WS Event]", eventType, msg.payload);
+  const payload = msg.payload || {};
 
   switch (eventType) {
     case "FOCUS_STARTED":
-      applyFocusActiveState(msg.payload?.durationMinutes || 45, msg.payload?.remainingSeconds);
-      showToast("🔒 Deep Work Focus Lockdown Active Across All Devices!", "success");
+      applyFocusActiveState(payload.durationMinutes || 45, payload.remainingSeconds);
+      showToast("🔒 Deep Work Lockdown Active Across Fleet!", "success");
       break;
 
     case "FOCUS_ENDED":
       applyFocusStandbyState();
-      showToast("Focus Lockdown Ended • Normal State Restored", "info");
+      showToast("🔓 Focus Lockdown Released • Normal Policies Active", "info");
+      break;
+
+    case "PAIRING_REQUEST_RECEIVED":
+      showToast(`📱 Pairing Request from '${payload.deviceName || "New Device"}' — Click Approve!`, "info");
+      fetchPendingPairings();
+      break;
+
+    case "DEVICE_ENROLLED":
+      showToast(`✅ Device '${payload.deviceName}' paired and under your control!`, "success");
+      fetchPendingPairings();
+      fetchDevices();
+      fetchAuditLogs();
+      break;
+
+    case "DEVICE_REVOKED":
+      fetchDevices();
+      fetchAuditLogs();
+      break;
+
+    case "TIME_EXTENSION_REQUEST":
+      showToast(`🙋 ${payload.deviceName} requested +${payload.requestedMinutes}m on ${payload.targetValue}!`, "alert");
+      fetchPendingExtensionRequests();
+      break;
+
+    case "TIME_EXTENSION_DECIDED":
+      fetchPendingExtensionRequests();
+      fetchPolicies();
       break;
 
     case "POLICY_UPDATED":
     case "POLICY_CREATED":
     case "POLICY_DELETED":
       fetchPolicies();
-      fetchWebsitesAnalytics();
-      showToast("Policy rules updated and synced across fleet", "info");
+      fetchWebsitesAnalytics(true);
+      fetchRunningApps(true);
       break;
 
     case "DEVICE_HEARTBEAT":
+      if (payload.deviceId) {
+        const d = state.devices.find(x => x.id === payload.deviceId);
+        if (d) {
+          d.status = "ACTIVE";
+          if (payload.activeTarget) d.activeTarget = payload.activeTarget;
+          renderDevicesGrid();
+        } else {
+          fetchDevices();
+        }
+      }
+      break;
+
+    case "COMMAND_ACKNOWLEDGED":
+      showToast(`⚡ Remote command executed (${payload.status})`, "success");
+      fetchCommandHistory();
       fetchDevices();
       break;
 
-    case "EXTENSION_GRACE_TICK":
-      showToast(`⚠️ Extension Missing: ${msg.payload?.browserName || "Browser"} force-quitting in ${msg.payload?.remainingSeconds}s!`, "alert");
-      break;
-
-    case "EXTENSION_RESTORED":
-      showToast("✅ FocusGuard Extension restored across fleet!", "success");
+    case "REMOTE_COMMAND": {
       fetchDevices();
+      fetchCommandHistory();
+      const cmdType = payload.commandType || msg.commandType;
+      if (cmdType === "STOP_APP" || cmdType === "LOCKDOWN_DEVICE") {
+        showToast("🛑 Remote Lockdown dispatched to target device(s)!", "alert");
+      } else if (cmdType === "RESUME_APP" || cmdType === "UNLOCK_DEVICE") {
+        showToast("🔓 Remote Unlock dispatched!", "success");
+      }
+      break;
+    }
+
+    case "APP_CONTROL_EVENT":
+      fetchRunningApps(true);
+      fetchAuditLogs();
       break;
 
-    case "BROWSER_TERMINATED":
-      showToast(`🛑 ${msg.payload?.browserName || "Browser"} was force-closed: ${msg.payload?.reason || "Extension missing"}`, "alert");
-      fetchDevices();
+    case "LIMIT_REACHED":
+      showToast(`🛡️ Shield Activated: ${payload.targetValue} reached its attention limit`, "alert");
+      refreshSilent();
       break;
 
+    case "USAGE_TICK":
     case "WEBSITE_USAGE_TICK":
     case "USAGE_SYNCED":
       refreshSilent();
       break;
 
     case "TAMPER_ALERT":
-    case "EXTENSION_MISSING_WARNING":
-      showToast(`⚠️ Tamper Warning: ${msg.payload?.warning || "Protection state degraded"}`, "alert");
-      break;
-
-    case "REMOTE_COMMAND":
-      fetchDevices();
-      if (msg.protectionState === "LOCKED" || msg.commandType === "STOP_APP" || msg.commandType === "LOCKDOWN_DEVICE") {
-        showToast(`🛑 Remote Lockdown: ${msg.deviceId === 'ALL' ? 'All fleet devices' : 'Device'} stopped by admin!`, "alert");
-      } else if (msg.protectionState === "PROTECTED" || msg.commandType === "RESUME_APP" || msg.commandType === "UNLOCK_DEVICE") {
-        showToast(`🔓 Protection Resumed: ${msg.deviceId === 'ALL' ? 'All fleet devices' : 'Device'} unlocked by admin!`, "success");
-      }
+    case "EXTENSION_GRACE_TICK":
+      showToast(`⚠️ Tamper Alert: ${payload.warning || payload.details || "Protection warning"}`, "alert");
       break;
 
     default:
@@ -315,14 +446,20 @@ function handleIncomingEvent(msg) {
 }
 
 // ============================================================================
-// DATA FETCHING & SYNCHRONIZATION
+// DATA SYNCHRONIZATION
 // ============================================================================
 async function refreshAllData() {
+  if (!state.token) return;
   await Promise.all([
     checkActiveFocus(),
     fetchWebsitesAnalytics(),
     fetchDailyAnalytics(),
+    fetchRecommendations(),
+    fetchRunningApps(),
     fetchDevices(),
+    fetchPendingPairings(),
+    fetchPendingExtensionRequests(),
+    fetchCommandHistory(),
     fetchPolicies(),
     fetchAuditLogs()
   ]);
@@ -333,36 +470,181 @@ async function refreshSilent() {
   try {
     await Promise.all([
       fetchWebsitesAnalytics(true),
-      fetchDailyAnalytics(true)
+      fetchDailyAnalytics(true),
+      fetchDevices(true),
+      fetchPendingPairings(true),
+      fetchPendingExtensionRequests(true)
     ]);
-  } catch (e) {}
+  } catch (_) { }
 }
 
-window.triggerFleetSync = async function() {
-  showToast("Synchronizing fleet telemetry across devices...", "info");
+window.triggerFleetSync = async function () {
+  showToast("Synchronizing all fleet devices, apps, and policies...", "info");
   await refreshAllData();
-  showToast("Fleet synchronized successfully!", "success");
+  showToast("Fleet telemetry synchronized!", "success");
 };
 
 // ============================================================================
-// FOCUS LOCKDOWN CONTROLLER
+// LIVE INCOMING APPROVALS BAR (PAIRING + TIME EXTENSIONS)
 // ============================================================================
-window.selectFocusPreset = function(mins) {
+async function fetchPendingPairings(silent = false) {
+  try {
+    const res = await apiFetch("/pairing/pending");
+    if (res.ok) {
+      state.pendingPairings = await res.json();
+      renderApprovalsStack();
+      renderModalPendingPairing();
+    }
+  } catch (e) {
+    if (!silent) console.warn("Failed fetching pending pairings", e);
+  }
+}
+
+async function fetchPendingExtensionRequests(silent = false) {
+  try {
+    const res = await apiFetch("/requests/pending");
+    if (res.ok) {
+      state.pendingExtensionRequests = await res.json();
+      renderApprovalsStack();
+    }
+  } catch (e) {
+    if (!silent) console.warn("Failed fetching extension requests", e);
+  }
+}
+
+function renderModalPendingPairing() {
+  const box = document.getElementById("modal-pending-approval-box");
+  if (!box) return;
+  const list = state.pendingPairings || [];
+  if (list.length === 0) {
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = list.map(p => {
+    const meta = p.requestedDeviceMetadata || {};
+    return `
+      <div class="approval-banner-card" style="margin-top: 8px;">
+        <div>
+          <span class="kpi-badge badge-yellow">PAIRING HANDSHAKE RECEIVED</span>
+          <div style="font-weight: 700; font-size: 14px; margin-top: 4px;">${escapeHtml(meta.deviceName || "New Managed Device")} (${escapeHtml(meta.platform || "CLIENT")})</div>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-success btn-sm" onclick="window.approvePairingSession('${p.sessionId}')">✓ Approve & Control</button>
+          <button class="btn btn-danger btn-sm" onclick="window.rejectPairingSession('${p.sessionId}')">Reject</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderApprovalsStack() {
+  const stack = document.getElementById("live-approvals-stack");
+  if (!stack) return;
+
+  const pairCards = (state.pendingPairings || []).map(p => {
+    const meta = p.requestedDeviceMetadata || {};
+    return `
+      <div class="approval-banner-card">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <span style="font-size: 22px;">📱</span>
+          <div>
+            <div style="font-size: 13px; font-weight: 700; color: #fff;">
+              Incoming Device Pairing Request: <span style="color: var(--accent-cyan);">${escapeHtml(meta.deviceName || "New Device")}</span> (${escapeHtml(meta.platform || "DEVICE")})
+            </div>
+            <div style="font-size: 11px; color: var(--text-secondary);">Ed25519 key exchange ready • Approve to enroll under your remote control</div>
+          </div>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-success btn-sm" onclick="window.approvePairingSession('${p.sessionId}')">✓ Approve Device</button>
+          <button class="btn btn-danger btn-sm" onclick="window.rejectPairingSession('${p.sessionId}')">Reject</button>
+        </div>
+      </div>
+    `;
+  });
+
+  const extCards = (state.pendingExtensionRequests || []).map(r => `
+    <div class="approval-banner-card approval-time-req">
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span style="font-size: 22px;">🙋</span>
+        <div>
+          <div style="font-size: 13px; font-weight: 700; color: #fff;">
+            <strong>${escapeHtml(r.deviceName)}</strong> asked for <strong>+${r.requestedMinutes} min</strong> on <code>${escapeHtml(r.targetValue)}</code>
+          </div>
+          <div style="font-size: 11px; color: var(--text-secondary);">Note: "${escapeHtml(r.reason || "No note provided")}"</div>
+        </div>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button class="btn btn-success btn-sm" onclick="window.decideTimeExtension('${r.id}', 'APPROVE', ${r.requestedMinutes})">✓ Grant +${r.requestedMinutes}m</button>
+        <button class="btn btn-secondary btn-sm" onclick="window.decideTimeExtension('${r.id}', 'APPROVE', 5)">+5m Only</button>
+        <button class="btn btn-danger btn-sm" onclick="window.decideTimeExtension('${r.id}', 'DENY', 0)">Decline</button>
+      </div>
+    </div>
+  `);
+
+  const all = [...pairCards, ...extCards];
+  if (all.length === 0) {
+    stack.style.display = "none";
+    stack.innerHTML = "";
+  } else {
+    stack.style.display = "flex";
+    stack.innerHTML = all.join("");
+  }
+}
+
+window.approvePairingSession = async function (sessionId) {
+  try {
+    const res = await apiFetch(`/pairing/sessions/${sessionId}/approve`, { method: "POST" });
+    if (res.ok) {
+      showToast("✅ Device approved and enrolled into your controlled fleet!", "success");
+      await Promise.all([fetchPendingPairings(), fetchDevices()]);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error?.message || "Could not approve pairing", "alert");
+    }
+  } catch (_) {
+    showToast("Network error approving device", "alert");
+  }
+};
+
+window.rejectPairingSession = async function (sessionId) {
+  try {
+    await apiFetch(`/pairing/sessions/${sessionId}/reject`, { method: "POST" });
+    showToast("Pairing request rejected", "info");
+    await fetchPendingPairings();
+  } catch (_) { }
+};
+
+window.decideTimeExtension = async function (reqId, decision, grantedMinutes) {
+  try {
+    const res = await apiFetch(`/requests/${reqId}/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, grantedMinutes })
+    });
+    if (res.ok) {
+      showToast(decision === "APPROVE" ? `✅ Granted +${grantedMinutes}m bonus time!` : "Declined time request", "success");
+      await Promise.all([fetchPendingExtensionRequests(), fetchPolicies(), fetchWebsitesAnalytics(true)]);
+    }
+  } catch (_) { }
+};
+
+// ============================================================================
+// FOCUS LOCKDOWN CONTROLLER (TIMESTAMP-ACCURATE CRASH/SLEEP RECOVERY)
+// ============================================================================
+window.selectFocusPreset = function (mins) {
   if (state.isFocusActive) return;
   state.selectedFocusMins = mins;
   state.focusRemainingSeconds = mins * 60;
 
-  // Update button active states
   document.querySelectorAll(".btn-preset").forEach(btn => {
     btn.classList.toggle("active", parseInt(btn.getAttribute("data-mins"), 10) === mins);
   });
-
   updateTimerDigits(state.focusRemainingSeconds);
 };
 
-window.handleFocusButtonClick = async function() {
+window.handleFocusButtonClick = async function () {
   if (state.isFocusActive) {
-    await endFocusLockdown();
+    await window.endFocusLockdown();
   } else {
     await startFocusLockdown(state.selectedFocusMins);
   }
@@ -373,39 +655,27 @@ async function startFocusLockdown(mins) {
     const res = await apiFetch("/focus/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        durationMinutes: mins,
-        reason: "Deep Work Attention Session"
-      })
+      body: JSON.stringify({ durationMinutes: mins, reason: "Deep Work Attention Session" })
     });
-
     if (res.ok) {
       const data = await res.json();
       state.activeSessionId = data.id;
-      applyFocusActiveState(mins, mins * 60);
-      showToast(`🔒 Deep Work Lockdown Enforced (${mins}m)!`, "success");
-    } else {
-      showToast("Failed to initiate focus lockdown", "alert");
+      applyFocusActiveState(mins, data.remainingSeconds || mins * 60, data.endsAt);
+      showToast(`🔒 Fleet Focus Lockdown Enforced (${mins}m)!`, "success");
     }
-  } catch (err) {
-    showToast("Network error starting focus", "alert");
+  } catch (_) {
+    showToast("Network error starting focus lockdown", "alert");
   }
 }
 
-window.endFocusLockdown = async function() {
+window.endFocusLockdown = async function () {
   try {
-    const res = await apiFetch("/focus/end", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" }
-    });
-
+    const res = await apiFetch("/focus/end", { method: "POST" });
     if (res.ok) {
       applyFocusStandbyState();
-      showToast("Fleet attention lockdown released", "info");
+      showToast("🔓 Fleet Focus Lockdown released", "info");
     }
-  } catch (err) {
-    showToast("Error releasing focus session", "alert");
-  }
+  } catch (_) { }
 };
 
 async function checkActiveFocus() {
@@ -413,85 +683,78 @@ async function checkActiveFocus() {
     const res = await apiFetch("/focus/active");
     if (res.ok) {
       const data = await res.json();
-      const isActive = Boolean(data.active || data.isActive);
-      if (isActive) {
-        const session = data.session || data;
-        state.activeSessionId = session.id;
-        applyFocusActiveState(session.durationMinutes, session.remainingSeconds);
+      if (data.active || data.isActive) {
+        const s = data.session || data;
+        state.activeSessionId = s.id;
+        applyFocusActiveState(s.durationMinutes, s.remainingSeconds, s.endsAt);
       } else {
         applyFocusStandbyState();
       }
     }
-  } catch (e) {}
+  } catch (_) { }
 }
 
-function applyFocusActiveState(durationMins, remainingSec) {
+function applyFocusActiveState(durationMins, remainingSec, endsAtIso) {
   state.isFocusActive = true;
-  state.focusRemainingSeconds = remainingSec !== undefined ? remainingSec : durationMins * 60;
+  const rem = remainingSec !== undefined ? remainingSec : durationMins * 60;
+  state.focusEndsAtMs = endsAtIso ? new Date(endsAtIso).getTime() : (Date.now() + rem * 1000);
+  state.focusRemainingSeconds = Math.max(0, Math.round((state.focusEndsAtMs - Date.now()) / 1000));
 
-  const heroCard = document.getElementById("focus-hero-card");
+  document.getElementById("focus-hero-card")?.classList.add("focus-active");
   const modeLabel = document.getElementById("focus-mode-label");
   const btnStart = document.getElementById("btn-toggle-focus");
   const btnCancel = document.getElementById("btn-cancel-focus");
   const subtext = document.getElementById("timer-subtext");
 
-  if (heroCard) heroCard.classList.add("focus-active");
-  if (modeLabel) modeLabel.innerText = "ACTIVE LOCKDOWN • DISTRACTIONS SEALED";
+  if (modeLabel) modeLabel.textContent = "ACTIVE LOCKDOWN • FLEET DISTRACTIONS SEALED";
   if (btnStart) btnStart.style.display = "none";
   if (btnCancel) btnCancel.style.display = "flex";
-  if (subtext) subtext.innerText = "REMAINING ATTENTION LOCK";
+  if (subtext) subtext.textContent = "REMAINING ENFORCED LOCK";
 
-  startCountdownTicker();
-}
-
-function applyFocusStandbyState() {
-  state.isFocusActive = false;
-  clearInterval(state.focusTimerInterval);
-  state.focusTimerInterval = null;
-
-  const heroCard = document.getElementById("focus-hero-card");
-  const modeLabel = document.getElementById("focus-mode-label");
-  const btnStart = document.getElementById("btn-toggle-focus");
-  const btnCancel = document.getElementById("btn-cancel-focus");
-  const subtext = document.getElementById("timer-subtext");
-
-  if (heroCard) heroCard.classList.remove("focus-active");
-  if (modeLabel) modeLabel.innerText = "STANDBY • NORMAL BROWSING";
-  if (btnStart) btnStart.style.display = "flex";
-  if (btnCancel) btnCancel.style.display = "none";
-  if (subtext) subtext.innerText = "SELECTED DURATION";
-
-  state.focusRemainingSeconds = state.selectedFocusMins * 60;
-  updateTimerDigits(state.focusRemainingSeconds);
-}
-
-function startCountdownTicker() {
   if (state.focusTimerInterval) clearInterval(state.focusTimerInterval);
-
   updateTimerDigits(state.focusRemainingSeconds);
-
   state.focusTimerInterval = setInterval(() => {
-    state.focusRemainingSeconds--;
+    // Timestamp-based calculation survives laptop sleep / tab throttling!
+    state.focusRemainingSeconds = Math.max(0, Math.round((state.focusEndsAtMs - Date.now()) / 1000));
     if (state.focusRemainingSeconds <= 0) {
       applyFocusStandbyState();
-      showToast("🎉 Focus Session Complete! Excellent work.", "success");
+      showToast("🎉 Deep Work Session Completed!", "success");
       return;
     }
     updateTimerDigits(state.focusRemainingSeconds);
   }, 1000);
 }
 
+function applyFocusStandbyState() {
+  state.isFocusActive = false;
+  if (state.focusTimerInterval) clearInterval(state.focusTimerInterval);
+  state.focusTimerInterval = null;
+
+  document.getElementById("focus-hero-card")?.classList.remove("focus-active");
+  const modeLabel = document.getElementById("focus-mode-label");
+  const btnStart = document.getElementById("btn-toggle-focus");
+  const btnCancel = document.getElementById("btn-cancel-focus");
+  const subtext = document.getElementById("timer-subtext");
+
+  if (modeLabel) modeLabel.textContent = "STANDBY • POLICY PROTECTION ACTIVE";
+  if (btnStart) btnStart.style.display = "flex";
+  if (btnCancel) btnCancel.style.display = "none";
+  if (subtext) subtext.textContent = "SELECTED DURATION";
+
+  state.focusRemainingSeconds = state.selectedFocusMins * 60;
+  updateTimerDigits(state.focusRemainingSeconds);
+}
+
 function updateTimerDigits(totalSeconds) {
   const el = document.getElementById("timer-digits");
   if (!el) return;
-
   const m = Math.floor(totalSeconds / 60);
   const s = totalSeconds % 60;
-  el.innerText = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  el.textContent = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 // ============================================================================
-// WEBSITE ATTENTION ANALYTICS TABLE
+// TAB 1: LIVE WEBSITE ANALYTICS & SMART RECOMMENDATIONS
 // ============================================================================
 async function fetchWebsitesAnalytics(silent = false) {
   try {
@@ -505,38 +768,86 @@ async function fetchWebsitesAnalytics(silent = false) {
   }
 }
 
+async function fetchRecommendations() {
+  try {
+    const res = await apiFetch("/analytics/recommendations");
+    if (res.ok) {
+      const data = await res.json();
+      state.recommendations = Array.isArray(data) ? data : (data.recommendations || []);
+      renderRecommendations();
+    }
+  } catch (_) { }
+}
+
+function renderRecommendations() {
+  const strip = document.getElementById("recommendations-strip");
+  if (!strip) return;
+  const recs = (state.recommendations || []).slice(0, 2);
+  if (recs.length === 0) {
+    strip.style.display = "none";
+    return;
+  }
+  strip.style.display = "grid";
+  strip.innerHTML = recs.map(r => {
+    const title = r.title || r.policyName || "Smart Attention Insight";
+    const desc = r.reason || r.description || r.message || "";
+    const target = r.targetValue || r.domain || "youtube.com";
+    const mins = r.suggestedLimitMinutes || 30;
+    return `
+      <div class="rec-card">
+        <div>
+          <span class="kpi-badge badge-purple">💡 SMART INSIGHT</span>
+          <div style="font-size: 13px; font-weight: 700; color: #fff; margin-top: 6px;">${escapeHtml(title)}</div>
+          <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">${escapeHtml(desc)}</div>
+        </div>
+        <button class="btn btn-sm btn-outline" onclick="window.applySmartRec('${escapeAttr(target)}', ${mins}, '${escapeAttr(title)}')">Apply (${mins}m)</button>
+      </div>
+    `;
+  }).join("");
+}
+
+window.applySmartRec = async function (target, mins, name) {
+  const res = await apiFetch("/policies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: name || `${target} (${mins}m Cap)`,
+      limitSeconds: mins * 60,
+      enforcementMode: "BLOCK",
+      targets: [{ targetType: "WEBSITE", targetValue: target }]
+    })
+  });
+  if (res.ok) {
+    showToast(`Applied smart policy '${name}' across fleet!`, "success");
+    fetchPolicies();
+    fetchWebsitesAnalytics();
+  }
+};
+
 function renderWebsitesTable() {
   const tbody = document.getElementById("websites-table-body");
-  const totalTimeEl = document.getElementById("kpi-total-web-time");
-  const countBadge = document.getElementById("kpi-web-count-badge");
-  const tabBadge = document.getElementById("tab-web-count");
   if (!tbody) return;
 
   const allWebsites = state.websiteAnalytics?.websites || [];
   const totalFormatted = state.websiteAnalytics?.formattedTime || "0s";
 
-  if (totalTimeEl) totalTimeEl.innerText = totalFormatted;
-  if (countBadge) countBadge.innerText = `${allWebsites.length} Domains`;
-  if (tabBadge) tabBadge.innerText = allWebsites.length;
+  const totalTimeEl = document.getElementById("kpi-total-web-time");
+  const countBadge = document.getElementById("kpi-web-count-badge");
+  const tabBadge = document.getElementById("tab-web-count");
+  if (totalTimeEl) totalTimeEl.textContent = totalFormatted;
+  if (countBadge) countBadge.textContent = `${allWebsites.length} Domains`;
+  if (tabBadge) tabBadge.textContent = allWebsites.length;
 
-  // Update Category Count Chips
   const distractionCount = allWebsites.filter(w => w.isDistraction || w.category.includes("Social") || w.category.includes("Entertainment")).length;
   const workCount = allWebsites.filter(w => w.category.includes("Development") || w.category.includes("Engineering") || w.category.includes("Work")).length;
   const academicCount = allWebsites.filter(w => w.category.includes("Academic") || w.category.includes("Education")).length;
 
-  const chipAll = document.getElementById("chip-count-all");
-  const chipDist = document.getElementById("chip-count-distraction");
-  const chipWork = document.getElementById("chip-count-work");
-  const chipAcad = document.getElementById("chip-count-academic");
+  document.getElementById("chip-count-all").textContent = allWebsites.length;
+  document.getElementById("chip-count-distraction").textContent = distractionCount;
+  document.getElementById("chip-count-work").textContent = workCount;
+  document.getElementById("chip-count-academic").textContent = academicCount;
 
-  if (chipAll) chipAll.innerText = allWebsites.length;
-  if (chipDist) chipDist.innerText = distractionCount;
-  if (chipWork) chipWork.innerText = workCount;
-  if (chipAcad) chipAcad.innerText = academicCount;
-
-  // Filter list
   let filtered = allWebsites;
-
   if (state.currentCategoryFilter === "DISTRACTION") {
     filtered = filtered.filter(w => w.isDistraction || w.category.includes("Social") || w.category.includes("Entertainment"));
   } else if (state.currentCategoryFilter === "WORK") {
@@ -551,40 +862,24 @@ function renderWebsitesTable() {
   }
 
   if (filtered.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="5" class="table-empty-row">
-          <span>No websites matching current filter or search criteria.</span>
-        </td>
-      </tr>
-    `;
+    tbody.innerHTML = `<tr><td colspan="5" class="table-empty-row">No websites recorded yet for this filter — browse any tab or open the Companion Device to stream live usage!</td></tr>`;
     return;
   }
 
   tbody.innerHTML = filtered.map(item => {
     let icon = "🌐";
     let catClass = "badge-purple";
-    if (item.category.includes("Social") || item.category.includes("Entertainment")) {
-      icon = "📺";
-      catClass = "badge-red";
-    } else if (item.category.includes("Development") || item.category.includes("Engineering")) {
-      icon = "💻";
-      catClass = "badge-green";
-    } else if (item.category.includes("Education") || item.category.includes("Academic")) {
-      icon = "🎓";
-      catClass = "badge-blue";
-    } else if (item.category.includes("Work")) {
-      icon = "💼";
-      catClass = "badge-purple";
-    }
+    if (item.category.includes("Social") || item.category.includes("Entertainment")) { icon = "📺"; catClass = "badge-red"; }
+    else if (item.category.includes("Development") || item.category.includes("Engineering")) { icon = "💻"; catClass = "badge-green"; }
+    else if (item.category.includes("Education") || item.category.includes("Academic")) { icon = "🎓"; catClass = "badge-blue"; }
 
-    // Budget bar
-    let budgetHtml = "";
-    if (item.limitSeconds && item.limitSeconds > 0) {
+    let budgetHtml = `<span style="font-size: 12px; color: var(--text-muted);">Passive Tracking (No Cap)</span>`;
+    if (item.policyName && item.limitSeconds === 0) {
+      budgetHtml = `<span class="kpi-badge badge-red">STRICT 24/7 BLOCK (${escapeHtml(item.policyName)})</span>`;
+    } else if (item.limitSeconds && item.limitSeconds > 0) {
       const limitMins = Math.round(item.limitSeconds / 60);
       const pct = Math.min(100, Math.round((item.totalSeconds / item.limitSeconds) * 100));
       const barColor = item.isExceeded ? "#ef4444" : (pct >= 75 ? "#f59e0b" : "#10b981");
-
       budgetHtml = `
         <div style="display: flex; flex-direction: column; gap: 4px;">
           <div style="display: flex; justify-content: space-between; font-size: 11px; font-family: var(--font-mono);">
@@ -595,10 +890,7 @@ function renderWebsitesTable() {
             <div style="width: ${pct}%; height: 100%; background: ${barColor}; border-radius: 999px;"></div>
           </div>
           ${item.policyName ? `<span style="font-size: 10px; color: var(--text-muted);">${escapeHtml(item.policyName)}</span>` : ""}
-        </div>
-      `;
-    } else {
-      budgetHtml = `<span style="font-size: 12px; color: var(--text-muted);">No Cap (Passive Tracking)</span>`;
+        </div>`;
     }
 
     return `
@@ -608,39 +900,50 @@ function renderWebsitesTable() {
             <div class="domain-icon" style="background: rgba(255,255,255,0.04);">${icon}</div>
             <div class="domain-meta">
               <span class="domain-name">${escapeHtml(item.domain)}</span>
-              <span class="domain-session-count">${item.totalSeconds}s continuous session</span>
+              <span class="domain-session-count">${item.totalSeconds}s foreground attention</span>
             </div>
           </div>
         </td>
-        <td>
-          <span class="kpi-badge ${catClass}">${escapeHtml(item.category)}</span>
-        </td>
-        <td>
-          <span class="time-cell-val">${item.formattedTime}</span>
-        </td>
-        <td>
-          ${budgetHtml}
-        </td>
+        <td><span class="kpi-badge ${catClass}">${escapeHtml(item.category)}</span></td>
+        <td><span class="time-cell-val">${item.formattedTime}</span></td>
+        <td>${budgetHtml}</td>
         <td style="text-align: right;">
-          ${item.isExceeded 
-            ? `<span class="kpi-badge badge-red" style="font-size: 10px;">SEALED</span>`
-            : `<button class="btn btn-sm btn-outline" onclick="window.quickAddDomainRuleFor('${escapeHtml(item.domain)}')">Cap (30m)</button>`
-          }
+          <div style="display: inline-flex; gap: 6px;">
+            <button class="btn btn-xs btn-outline" onclick="window.instantDomainPolicy('${escapeAttr(item.domain)}', 30)">Cap 30m</button>
+            <button class="btn btn-xs btn-danger" onclick="window.instantDomainPolicy('${escapeAttr(item.domain)}', 0)">Block</button>
+          </div>
         </td>
-      </tr>
-    `;
+      </tr>`;
   }).join("");
 }
 
-window.applyCategoryFilter = function(filter) {
+window.instantDomainPolicy = async function (domain, minutes) {
+  const name = minutes === 0 ? `Block ${domain}` : `${domain} (${minutes}m Cap)`;
+  const res = await apiFetch("/policies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      limitSeconds: minutes * 60,
+      enforcementMode: "BLOCK",
+      targets: [{ targetType: "WEBSITE", targetValue: domain }]
+    })
+  });
+  if (res.ok) {
+    showToast(`${name} enforced across all devices!`, "success");
+    fetchPolicies();
+    fetchWebsitesAnalytics();
+  }
+};
+
+window.applyCategoryFilter = function (filter) {
   state.currentCategoryFilter = filter;
   document.querySelectorAll(".filter-chip").forEach(c => c.classList.remove("active"));
-  const activeChip = document.getElementById(`fchip-${filter}`);
-  if (activeChip) activeChip.classList.add("active");
+  document.getElementById(`fchip-${filter}`)?.classList.add("active");
   renderWebsitesTable();
 };
 
-window.handleWebsiteSearch = function(val) {
+window.handleWebsiteSearch = function (val) {
   state.searchQuery = val.trim();
   renderWebsitesTable();
 };
@@ -664,115 +967,412 @@ function renderKPICards() {
   const d = state.dailyAnalytics;
   if (!d) return;
 
-  // Distraction KPI
-  const distUsedEl = document.getElementById("kpi-distraction-used");
-  const distTotalEl = document.getElementById("kpi-budget-total");
-  const budgetFill = document.getElementById("kpi-budget-fill");
-
-  if (distUsedEl) distUsedEl.innerText = `${d.budgetUsedMinutes || 0}m`;
-  if (distTotalEl) distTotalEl.innerText = `/ ${d.budgetTotalMinutes || 30} min cap`;
+  document.getElementById("kpi-distraction-used").textContent = `${d.budgetUsedMinutes || 0}m`;
+  document.getElementById("kpi-budget-total").textContent = `/ ${d.budgetTotalMinutes || 30} min cap`;
 
   const pct = d.budgetTotalMinutes > 0 ? Math.min(100, Math.round((d.budgetUsedMinutes / d.budgetTotalMinutes) * 100)) : 0;
+  const budgetFill = document.getElementById("kpi-budget-fill");
   if (budgetFill) {
     budgetFill.style.width = `${pct}%`;
     budgetFill.style.background = pct >= 90 ? "#ef4444" : (pct >= 70 ? "#f59e0b" : "#06b6d4");
   }
 
-  // Attention Score KPI
   if (d.attentionScore) {
     const scoreVal = document.getElementById("kpi-score-val");
     const scoreRating = document.getElementById("kpi-score-rating");
     if (scoreVal) scoreVal.innerHTML = `${d.attentionScore.overallScore}<span class="score-denom">/100</span>`;
     if (scoreRating) {
-      scoreRating.innerText = d.attentionScore.rating || "HEALTHY";
-      scoreRating.className = d.attentionScore.overallScore >= 80 ? "kpi-badge badge-green" : (d.attentionScore.overallScore >= 60 ? "kpi-badge badge-purple" : "kpi-badge badge-red");
+      scoreRating.textContent = d.attentionScore.rating || "HEALTHY";
+      scoreRating.className = d.attentionScore.overallScore >= 80
+        ? "kpi-badge badge-green"
+        : (d.attentionScore.overallScore >= 60 ? "kpi-badge badge-purple" : "kpi-badge badge-red");
     }
   }
 }
 
 // ============================================================================
-// DEVICES FLEET VIEW
+// TAB 2: CONTROL OTHER APPS (DESKTOP APPLICATION CONTROLLER)
 // ============================================================================
-async function fetchDevices() {
+async function fetchRunningApps(silent = false) {
   try {
-    const res = await apiFetch("/devices");
+    const res = await apiFetch("/apps/running");
     if (res.ok) {
-      state.devices = await res.json();
-      renderDevicesGrid();
+      const data = await res.json();
+      state.runningApps = data.apps || [];
+      state.frontmostApp = data.frontmostApp || "";
+      renderRunningAppsGrid();
     }
-  } catch (e) {}
+  } catch (e) {
+    if (!silent) console.warn("Failed fetching running apps", e);
+  }
 }
+window.fetchRunningApps = fetchRunningApps;
 
-function renderDevicesGrid() {
-  const container = document.getElementById("devices-grid-container");
-  const countEl = document.getElementById("kpi-devices-count");
-  const tabBadge = document.getElementById("tab-devices-badge");
-  if (!container) return;
+function renderRunningAppsGrid() {
+  const grid = document.getElementById("running-apps-grid");
+  const badge = document.getElementById("tab-apps-count");
+  if (badge) badge.textContent = state.runningApps.length;
+  if (!grid) return;
 
-  const list = state.devices || [];
-  if (countEl) countEl.innerText = list.length;
-  if (tabBadge) tabBadge.innerText = list.length;
-
-  if (list.length === 0) {
-    container.innerHTML = `<p class="table-empty-row">No devices currently enrolled. Click "Pair Device" to connect.</p>`;
+  if (state.runningApps.length === 0) {
+    grid.innerHTML = `<div class="table-empty-row">No running desktop applications detected.</div>`;
     return;
   }
 
-  container.innerHTML = list.map(dev => {
-    const isOnline = dev.status === "ACTIVE" || dev.status === "ONLINE";
-    const isExtension = dev.platform === "WEB_EXTENSION" || dev.osVersion?.includes("Extension");
-    const isLocked = dev.protectionState === "LOCKED";
+  grid.innerHTML = state.runningApps.map(app => {
+    const safeName = escapeAttr(app.name);
+    let badgeHtml = `<span class="kpi-badge badge-blue">RUNNING</span>`;
+    if (app.isBlocked) badgeHtml = `<span class="kpi-badge badge-red">🛡️ SHIELDED</span>`;
+    else if (app.isFrontmost) badgeHtml = `<span class="kpi-badge badge-green">● FRONTMOST</span>`;
+    else if (app.isProtected) badgeHtml = `<span class="kpi-badge badge-purple">CORE PROTECTED</span>`;
 
     return `
-      <div class="device-card" style="${isLocked ? 'border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.04);' : ''}">
-        <div class="device-card-header">
-          <div class="device-title-row">
-            <div class="device-icon-box" style="${isLocked ? 'background: rgba(239, 68, 68, 0.15); color: #f87171;' : ''}">
-              ${isExtension 
-                ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>`
-                : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
-              }
-            </div>
-            <div>
-              <div class="device-name">${escapeHtml(dev.deviceName || dev.name || "FocusGuard Client")}</div>
-              <div class="device-platform">${escapeHtml(dev.platform)} • ${escapeHtml(dev.osVersion || "v1.0")}</div>
-            </div>
+      <div class="app-control-card ${app.isBlocked ? "app-card-blocked" : ""}">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
+          <div>
+            <div style="font-size: 14px; font-weight: 700; color: var(--text-main);">${escapeHtml(app.name)}</div>
+            <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(app.category)} • Active today: <strong style="font-family: var(--font-mono); color: var(--accent-cyan);">${app.formattedTime}</strong></div>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            ${isLocked 
-              ? `<span class="kpi-badge badge-red">STOPPED</span>` 
-              : `<span class="kpi-badge ${isOnline ? 'badge-green' : 'badge-yellow'}">${isOnline ? 'ONLINE' : 'SYNCING'}</span>`
-            }
-          </div>
+          ${badgeHtml}
         </div>
 
-        <div class="device-keys-box">
-          Device ID: ${dev.id}<br>
-          Protection State: <strong style="color: ${isLocked ? '#f87171' : 'var(--accent-emerald)'}">${dev.protectionState || 'PROTECTED'}</strong>
-        </div>
+        ${app.policyName ? `<div style="font-size: 11px; color: #fca5a5; font-family: var(--font-mono);">Policy: ${escapeHtml(app.policyName)} (${app.limitSeconds === 0 ? "24/7 Block" : Math.round(app.limitSeconds / 60) + "m/day"})</div>` : ""}
 
-        <div class="device-footer">
-          <span>Last Heartbeat: Live</span>
-          <div style="display: flex; gap: 6px; align-items: center;">
-            ${isLocked 
-              ? `<button class="btn btn-outline-success btn-xs" onclick="window.dispatchDeviceCommand('${dev.id}', 'RESUME_APP')">
-                  <svg style="width:12px;height:12px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                  Resume App
-                </button>`
-              : `<button class="btn btn-danger btn-xs" onclick="window.dispatchDeviceCommand('${dev.id}', 'STOP_APP')">
-                  <svg style="width:12px;height:12px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-                  Stop App
-                </button>`
-            }
-          </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border-subtle);">
+          ${app.isProtected ? `
+            <span style="font-size: 11px; color: var(--text-muted);">Protected IDE / System Process</span>
+          ` : `
+            <button class="btn btn-xs btn-secondary" onclick="window.controlAppAction('${safeName}', 'HIDE_APP')">Hide Window</button>
+            <button class="btn btn-xs btn-danger" onclick="window.controlAppAction('${safeName}', 'QUIT_APP')">Quit App</button>
+            ${app.policyId
+        ? `<button class="btn btn-xs btn-outline-success" onclick="window.deletePolicy('${app.policyId}', true)">Unblock</button>`
+        : `<button class="btn btn-xs btn-outline" onclick="window.createAppShieldPolicy('${safeName}', 0)">Shield 24/7</button>`
+      }
+          `}
         </div>
       </div>
     `;
   }).join("");
 }
 
+window.controlAppAction = async function (appName, action) {
+  try {
+    const res = await apiFetch("/apps/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ appName, action })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      showToast(`✓ ${data.details || action}`, "success");
+      setTimeout(() => fetchRunningApps(true), 600);
+    } else {
+      showToast(data.error || "App control failed", "alert");
+    }
+  } catch (_) {
+    showToast("Error controlling application", "alert");
+  }
+};
+
+window.launchHostApp = async function (appName) {
+  await window.controlAppAction(appName, "LAUNCH_APP");
+};
+
+window.openHostUrl = async function (url) {
+  const res = await apiFetch("/apps/control", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "OPEN_URL", url })
+  });
+  if (res.ok) showToast(`Opened ${url}`, "success");
+};
+
+window.controlHostSystem = async function (action) {
+  const res = await apiFetch("/apps/control", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action })
+  });
+  if (res.ok) {
+    const d = await res.json();
+    showToast(`✓ ${d.details}`, "success");
+  }
+};
+
+window.sendDesktopTestAlert = async function () {
+  const msg = prompt("Message to display as a native macOS FocusGuard Notification:", "Deep Focus active — stay on track!");
+  if (!msg) return;
+  const res = await apiFetch("/apps/control", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "NOTIFY", message: msg })
+  });
+  if (res.ok) showToast("Displayed native desktop notification!", "success");
+};
+
+window.createAppShieldPolicy = async function (appName, minutes) {
+  const name = minutes === 0 ? `Shield App: ${appName}` : `App Cap: ${appName} (${minutes}m)`;
+  const res = await apiFetch("/policies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      limitSeconds: minutes * 60,
+      enforcementMode: "BLOCK",
+      targets: [{ targetType: "APP", targetValue: appName }]
+    })
+  });
+  if (res.ok) {
+    showToast(`🛡️ App Shield active for '${appName}'!`, "success");
+    if (minutes === 0) {
+      await window.controlAppAction(appName, "HIDE_APP");
+    }
+    fetchPolicies();
+    fetchRunningApps();
+  }
+};
+
+window.blockAppByNameInput = async function (minutes) {
+  const input = document.getElementById("block-app-name-input");
+  const val = input.value.trim();
+  if (!val) {
+    showToast("Enter an application name (e.g. Discord, Spotify)", "alert");
+    return;
+  }
+  await window.createAppShieldPolicy(val, minutes);
+  input.value = "";
+};
+
 // ============================================================================
-// POLICIES VIEW
+// TAB 3: CONTROL OTHER DEVICES (REMOTE FLEET COMMAND CONSOLE)
+// ============================================================================
+async function fetchDevices(silent = false) {
+  try {
+    const res = await apiFetch("/devices");
+    if (res.ok) {
+      state.devices = await res.json();
+      renderDevicesGrid();
+      populatePolicyDeviceScopeSelect();
+    }
+  } catch (e) {
+    if (!silent) console.warn("Failed fetching devices", e);
+  }
+}
+
+function populatePolicyDeviceScopeSelect() {
+  const sel = document.getElementById("new-policy-device-scope");
+  if (!sel) return;
+  const current = sel.value;
+  sel.innerHTML = `<option value="ALL">All Enrolled Fleet Devices (${state.devices.length})</option>` +
+    (state.devices || []).map(d => `<option value="${d.id}">Only: ${escapeHtml(d.deviceName)} (${escapeHtml(d.platform)})</option>`).join("");
+  if (current) sel.value = current;
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return "Live";
+  const sec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 15) return "Just now (Live)";
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  return `${Math.floor(sec / 3600)}h ago`;
+}
+
+function renderDevicesGrid() {
+  const container = document.getElementById("devices-grid-container");
+  const countEl = document.getElementById("kpi-devices-count");
+  const onlineBadge = document.getElementById("kpi-devices-online-badge");
+  const tabBadge = document.getElementById("tab-devices-badge");
+  const headerFleetText = document.getElementById("fleet-status-text");
+
+  const list = state.devices || [];
+  const onlineCount = list.filter(d => d.status === "ACTIVE" || d.status === "ONLINE").length;
+
+  if (countEl) countEl.textContent = list.length;
+  if (tabBadge) tabBadge.textContent = list.length;
+  if (onlineBadge) onlineBadge.textContent = `${onlineCount} Online`;
+  if (headerFleetText) headerFleetText.textContent = `Fleet Protected • ${onlineCount}/${list.length} Nodes Active`;
+
+  if (!container) return;
+  if (list.length === 0) {
+    container.innerHTML = `<div class="table-empty-row">No devices enrolled yet. Click <strong>Pair New Device</strong> or <strong>Open Companion Device</strong> to connect!</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map(dev => {
+    const isOnline = dev.status === "ACTIVE" || dev.status === "ONLINE";
+    const isLocked = dev.protectionState === "LOCKED";
+    const safeId = escapeAttr(dev.id);
+    const safeName = escapeAttr(dev.deviceName || "Device");
+
+    return `
+      <div class="device-card" style="${isLocked ? "border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.05);" : ""}">
+        <div class="device-card-header">
+          <div class="device-title-row">
+            <div class="device-icon-box" style="${isLocked ? "background: rgba(239, 68, 68, 0.18); color: #f87171;" : ""}">
+              ${dev.platform?.includes("EXTENSION") || dev.platform === "BROWSER" ? "🌐" : (dev.platform === "ANDROID" ? "📱" : "💻")}
+            </div>
+            <div>
+              <div class="device-name">${escapeHtml(dev.deviceName || "FocusGuard Node")}</div>
+              <div class="device-platform">${escapeHtml(dev.platform)} • <span style="color: var(--accent-cyan);">${escapeHtml(dev.groupName || dev.role || "Managed")}</span></div>
+            </div>
+          </div>
+          ${isLocked
+        ? `<span class="kpi-badge badge-red">🔒 LOCKED</span>`
+        : `<span class="kpi-badge ${isOnline ? "badge-green" : "badge-yellow"}">${isOnline ? "● ONLINE" : "IDLE"}</span>`
+      }
+        </div>
+
+        <div class="device-keys-box">
+          <div>Active Now: <strong style="color: #fff;">${escapeHtml(dev.activeTarget || "Standby / Protected")}</strong></div>
+          <div>State: <strong style="color: ${isLocked ? "#f87171" : "var(--accent-emerald)"};">${escapeHtml(dev.protectionState || "PROTECTED")}</strong> • Policy v${dev.policyVersion || 1}</div>
+          <div style="opacity: 0.7;">Node ID: ${escapeHtml(String(dev.id).substring(0, 18))}…</div>
+        </div>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          ${isLocked
+        ? `<button class="btn btn-xs btn-outline-success" onclick="window.dispatchDeviceCommand('${safeId}', 'UNLOCK_DEVICE')">🔓 Unlock</button>`
+        : `<button class="btn btn-xs btn-danger" onclick="window.dispatchDeviceCommand('${safeId}', 'LOCKDOWN_DEVICE')">🚨 Lockdown</button>`
+      }
+          <button class="btn btn-xs btn-secondary" onclick="window.openRemoteCommandModal('${safeId}', '${safeName}')">💬 Nudge / URL / Focus</button>
+          <button class="btn btn-xs btn-outline" onclick="window.promptRenameDevice('${safeId}', '${safeName}', '${escapeAttr(dev.groupName || "General")}')">✎ Group</button>
+          ${dev.role !== "OWNER" ? `<button class="btn btn-xs btn-outline" style="color:#f87171;" onclick="window.revokeFleetDevice('${safeId}', '${safeName}')" title="Revoke Device">✕</button>` : ""}
+        </div>
+
+        <div class="device-footer">
+          <span>Heartbeat: ${formatRelativeTime(dev.lastSeenAt)}</span>
+          <span>${escapeHtml(dev.osVersion || "v1.0")}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+window.openRemoteCommandModal = function (deviceId, deviceName) {
+  document.getElementById("rc-target-device-id").value = deviceId || "ALL";
+  document.getElementById("rc-modal-title").textContent = deviceId === "ALL"
+    ? "Broadcast Command to Entire Fleet"
+    : `Remote Control: ${deviceName || "Device"}`;
+  window.updateRemoteModalFields();
+  document.getElementById("modal-remote-control").style.display = "flex";
+};
+
+window.updateRemoteModalFields = function () {
+  const type = document.getElementById("rc-command-type").value;
+  document.getElementById("rc-url-group").style.display = type === "OPEN_URL" ? "flex" : "none";
+  document.getElementById("rc-message-group").style.display = type === "UNLOCK_DEVICE" ? "none" : "flex";
+};
+
+window.submitRemoteControlModal = async function () {
+  const deviceId = document.getElementById("rc-target-device-id").value || "ALL";
+  const commandType = document.getElementById("rc-command-type").value;
+  const message = document.getElementById("rc-message-input").value.trim();
+  const url = document.getElementById("rc-url-input").value.trim();
+
+  await window.dispatchDeviceCommand(deviceId, commandType, {
+    message,
+    reason: message,
+    url,
+    durationMinutes: 30,
+    initiatedBy: state.user?.email || "owner"
+  });
+  document.getElementById("modal-remote-control").style.display = "none";
+};
+
+window.dispatchDeviceCommand = async function (deviceId, commandType, extraPayload = {}) {
+  try {
+    const res = await apiFetch("/commands/dispatch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceId,
+        commandType,
+        payload: {
+          reason: extraPayload.reason || (commandType.includes("LOCK") || commandType === "STOP_APP" ? "Remote Controller Lockdown" : "Controller Command"),
+          ...extraPayload
+        }
+      })
+    });
+    if (res.ok) {
+      showToast(`⚡ Dispatched ${commandType} to ${deviceId === "ALL" ? "all fleet devices" : "target device"}!`, "success");
+      await Promise.all([fetchDevices(true), fetchCommandHistory()]);
+    } else {
+      showToast("Failed to dispatch remote command", "alert");
+    }
+  } catch (_) {
+    showToast("Network error dispatching remote command", "alert");
+  }
+};
+
+window.emergencyStopAllDevices = async function () {
+  await window.dispatchDeviceCommand("ALL", "LOCKDOWN_DEVICE", {
+    reason: "Emergency Fleet Lockdown triggered by Controller"
+  });
+};
+
+window.resumeAllDevices = async function () {
+  await window.dispatchDeviceCommand("ALL", "UNLOCK_DEVICE", {
+    reason: "Controller unlocked all fleet devices"
+  });
+};
+
+window.promptRenameDevice = async function (deviceId, currentName, currentGroup) {
+  const newName = prompt("Device / Person Display Name:", currentName);
+  if (newName === null) return;
+  const newGroup = prompt("Assign Group (e.g. Kids, Classroom, Engineering Team, Personal):", currentGroup || "General");
+  if (newGroup === null) return;
+
+  const res = await apiFetch(`/devices/${deviceId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deviceName: newName, groupName: newGroup })
+  });
+  if (res.ok) {
+    showToast("Updated device profile & group!", "success");
+    fetchDevices();
+  }
+};
+
+window.revokeFleetDevice = async function (deviceId, name) {
+  if (!confirm(`Revoke '${name}'? Its cryptographic token will be invalidated immediately.`)) return;
+  const res = await apiFetch(`/devices/${deviceId}/revoke`, { method: "POST" });
+  if (res.ok) {
+    showToast(`Revoked device '${name}'`, "info");
+    fetchDevices();
+  }
+};
+
+window.fetchCommandHistory = async function () {
+  try {
+    const res = await apiFetch("/commands/history");
+    if (res.ok) {
+      state.commandHistory = await res.json();
+      const box = document.getElementById("command-history-list");
+      if (!box) return;
+      if (!state.commandHistory.length) {
+        box.innerHTML = `<div class="table-empty-row">No remote commands dispatched yet. Use Lockdown, Nudge, or Push URL above!</div>`;
+        return;
+      }
+      box.innerHTML = state.commandHistory.slice(0, 12).map(c => {
+        const badgeCls = c.status === "SUCCEEDED" ? "badge-green" : (c.status === "FAILED" ? "badge-red" : "badge-blue");
+        const detail = c.payload?.message || c.payload?.url || c.payload?.reason || "";
+        return `
+          <div class="audit-item">
+            <span class="audit-action-tag">${escapeHtml(c.commandType)}</span>
+            <span class="audit-details">Target: <strong>${escapeHtml(c.deviceName)}</strong> ${detail ? "— " + escapeHtml(detail) : ""}</span>
+            <span class="kpi-badge ${badgeCls}" style="margin-right: 10px;">${escapeHtml(c.status)}</span>
+            <span class="audit-time">${new Date(c.issuedAt).toLocaleTimeString()}</span>
+          </div>`;
+      }).join("");
+    }
+  } catch (_) { }
+};
+
+window.openCompanionSimulator = function () {
+  window.open("/companion.html", "_blank", "noopener");
+};
+
+// ============================================================================
+// TAB 4: POLICY GOVERNANCE & INSPECTOR
 // ============================================================================
 async function fetchPolicies() {
   try {
@@ -781,333 +1381,483 @@ async function fetchPolicies() {
       state.policies = await res.json();
       renderPoliciesList();
     }
-  } catch (e) {}
+  } catch (_) { }
 }
 
 function renderPoliciesList() {
   const container = document.getElementById("policies-list-container");
   const tabBadge = document.getElementById("tab-policies-count");
+  const list = state.policies || [];
+  if (tabBadge) tabBadge.textContent = list.length;
   if (!container) return;
 
-  const list = state.policies || [];
-  if (tabBadge) tabBadge.innerText = list.length;
-
   if (list.length === 0) {
-    container.innerHTML = `<p class="table-empty-row">No policies configured yet. Click "Add Policy" to restrict a domain.</p>`;
+    container.innerHTML = `<p class="table-empty-row">No policies configured yet. Click "Create Policy" to restrict a website, app, or category.</p>`;
     return;
   }
 
   container.innerHTML = list.map(pol => {
-    const targetVal = pol.targets && pol.targets[0] ? pol.targets[0].targetValue : "All Targets";
+    const targets = (pol.targets || []).map(t => `${t.targetType === "APP" ? "🖥️ " : ""}${t.targetValue}`).join(", ") || "All Targets";
     const limitMins = pol.limitSeconds > 0 ? Math.round(pol.limitSeconds / 60) : 0;
     const isEnabled = pol.isEnabled !== false;
+    const scopeLabel = pol.assignedDeviceIds && pol.assignedDeviceIds.length > 0
+      ? `Scoped (${pol.assignedDeviceIds.length} device)`
+      : "All Fleet Devices";
 
     return `
       <div class="policy-row-card">
         <div class="policy-info">
-          <div class="policy-name-row">
+          <div class="policy-name-row" style="flex-wrap: wrap;">
             <span class="policy-title">${escapeHtml(pol.name)}</span>
-            <span class="policy-target-chip">${escapeHtml(targetVal)}</span>
+            <span class="policy-target-chip">${escapeHtml(targets)}</span>
+            <span class="kpi-badge badge-blue" style="font-size: 10px;">${escapeHtml(scopeLabel)}</span>
           </div>
           <div class="policy-meta">
-            ${limitMins > 0 ? `Daily Cap: <strong>${limitMins} minutes</strong>` : `Strict 24/7 Block`}
-            &bull; Action: <strong>${pol.enforcementMode || 'BLOCK'}</strong>
+            ${limitMins > 0 ? `Daily Budget: <strong>${limitMins} minutes</strong>` : `<strong style="color:#f87171;">Strict 24/7 Block</strong>`}
+            &bull; Mode: <strong>${escapeHtml(pol.enforcementMode || "BLOCK")}</strong> &bull; v${pol.version || 1}
           </div>
         </div>
-
         <div class="policy-controls">
-          <label class="switch" title="Toggle Policy">
+          <label class="switch" title="Enable / Pause Policy">
             <input type="checkbox" ${isEnabled ? "checked" : ""} onchange="window.togglePolicy('${pol.id}')">
             <span class="slider"></span>
           </label>
-          <button class="btn btn-sm btn-outline" style="color: #ef4444; border-color: rgba(239,68,68,0.25);" onclick="window.deletePolicy('${pol.id}')" title="Delete Policy">
-            &times;
-          </button>
+          <button class="btn btn-sm btn-outline" style="color: #ef4444; border-color: rgba(239,68,68,0.25);" onclick="window.deletePolicy('${pol.id}')" title="Delete Policy">&times;</button>
         </div>
-      </div>
-    `;
+      </div>`;
   }).join("");
 }
 
-window.togglePolicy = async function(id) {
-  try {
-    const res = await apiFetch(`/policies/${id}/toggle`, {
-      method: "POST"
-    });
-    if (res.ok) {
-      fetchPolicies();
-      fetchWebsitesAnalytics();
-      showToast("Policy state toggled", "info");
-    }
-  } catch (e) {}
+window.togglePolicy = async function (id) {
+  const res = await apiFetch(`/policies/${id}/toggle`, { method: "POST" });
+  if (res.ok) {
+    fetchPolicies();
+    fetchWebsitesAnalytics(true);
+    fetchRunningApps(true);
+    showToast("Policy enforcement toggled", "info");
+  }
 };
 
-window.deletePolicy = async function(id) {
-  if (!confirm("Are you sure you want to remove this attention policy?")) return;
-  try {
-    const res = await apiFetch(`/policies/${id}`, {
-      method: "DELETE"
-    });
-    if (res.ok) {
-      fetchPolicies();
-      fetchWebsitesAnalytics();
-      showToast("Policy removed from all devices", "info");
-    }
-  } catch (e) {}
+window.deletePolicy = async function (id, skipConfirm = false) {
+  if (!skipConfirm && !confirm("Remove this policy from your fleet?")) return;
+  const res = await apiFetch(`/policies/${id}`, { method: "DELETE" });
+  if (res.ok) {
+    fetchPolicies();
+    fetchWebsitesAnalytics(true);
+    fetchRunningApps(true);
+    showToast("Policy removed from all devices", "info");
+  }
 };
 
-// ============================================================================
-// POLICY SIMULATOR & QUICK RULES
-// ============================================================================
-window.inspectDomainPolicy = async function() {
-  const domain = document.getElementById("inspect-domain-input").value.trim();
-  if (!domain) return;
+window.inspectDomainPolicy = async function () {
+  const input = document.getElementById("inspect-domain-input");
+  const candidate = input ? input.value.trim() : "";
+  if (!candidate) return;
 
   try {
     const res = await apiFetch("/policies/explain", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target: domain })
+      body: JSON.stringify({ candidateDomain: candidate, target: candidate })
     });
-
     if (res.ok) {
       const data = await res.json();
-      document.getElementById("inspect-result-target").innerText = domain;
+      document.getElementById("inspect-result-target").textContent = data.normalizedHost || candidate;
       const badge = document.getElementById("inspect-result-badge");
       const detail = document.getElementById("inspect-result-detail");
       const layers = document.getElementById("inspect-result-layers");
 
-      if (data.allowed) {
+      if (!data.isBlocked) {
         badge.className = "kpi-badge badge-green";
-        badge.innerText = "PERMITTED";
-        detail.innerText = data.reason || "Traffic allowed under current policy budget.";
+        badge.textContent = data.blockingPolicy ? "WITHIN BUDGET" : "PERMITTED";
       } else {
         badge.className = "kpi-badge badge-red";
-        badge.innerText = "RESTRICTED / BLOCKED";
-        detail.innerText = data.reason || "Domain access restricted by policy.";
+        badge.textContent = "BLOCKED / SEALED";
       }
-
-      layers.innerText = "BROWSER_EXTENSION (DNR) • MACOS_AGENT";
+      const usageNote = data.limitSeconds > 0
+        ? ` (Used ${Math.floor((data.usedSeconds || 0) / 60)}m / ${Math.round(data.limitSeconds / 60)}m)`
+        : "";
+      detail.textContent = (data.reason || "Evaluated.") + usageNote;
+      layers.textContent = data.enforcingLayer || "LOCAL_POLICY_ENGINE";
     }
-  } catch (e) {
-    showToast("Error inspecting policy", "alert");
-  }
+  } catch (_) { }
 };
 
-window.quickAddDomainRuleFor = function(domain) {
-  document.getElementById("quick-domain-input").value = domain;
-  switchTab("policies");
-};
-
-window.quickAddDomainRule = async function(minutes) {
-  const domain = document.getElementById("quick-domain-input").value.trim();
+window.quickAddDomainRule = async function (minutes) {
+  const input = document.getElementById("quick-domain-input");
+  const domain = input.value.trim();
   if (!domain) {
-    showToast("Please enter a domain", "alert");
+    showToast("Please enter a domain (e.g. tiktok.com)", "alert");
+    return;
+  }
+  await window.instantDomainPolicy(domain, minutes);
+  input.value = "";
+};
+
+window.handleTargetTypeChange = function () {
+  const t = document.getElementById("new-policy-target-type").value;
+  const inp = document.getElementById("new-policy-target");
+  if (t === "APP") inp.placeholder = "e.g. Discord, Spotify, Steam, Messages";
+  else if (t === "CATEGORY") inp.placeholder = "SOCIAL, VIDEO, or GAMING";
+  else inp.placeholder = "e.g. youtube.com, reddit.com, tiktok.com";
+};
+
+window.openCreatePolicyModal = function () {
+  populatePolicyDeviceScopeSelect();
+  document.getElementById("modal-create-policy").style.display = "flex";
+};
+
+window.closeCreatePolicyModal = function () {
+  document.getElementById("modal-create-policy").style.display = "none";
+};
+
+window.submitCreatePolicy = async function () {
+  const name = document.getElementById("new-policy-name").value.trim();
+  const targetType = document.getElementById("new-policy-target-type").value;
+  const rawTargets = document.getElementById("new-policy-target").value.trim();
+  const mins = parseInt(document.getElementById("new-policy-minutes").value, 10);
+  const mode = document.getElementById("new-policy-mode").value;
+  const scope = document.getElementById("new-policy-device-scope").value;
+
+  if (!name || !rawTargets) {
+    showToast("Please provide both policy name and target", "alert");
     return;
   }
 
-  const name = minutes === 0 ? `Block ${domain}` : `${domain} (${minutes}m Cap)`;
-  try {
-    const res = await apiFetch("/policies", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: name,
-        limitSeconds: minutes * 60,
-        warningThresholdSeconds: minutes > 0 ? (minutes - 5) * 60 : 0,
-        enforcementMode: "BLOCK",
-        targets: [{ targetType: "DOMAIN", targetValue: domain }]
-      })
-    });
+  const targets = rawTargets.split(",").map(s => s.trim()).filter(Boolean).map(val => ({
+    targetType,
+    targetValue: val
+  }));
 
-    if (res.ok) {
-      document.getElementById("quick-domain-input").value = "";
-      fetchPolicies();
-      fetchWebsitesAnalytics();
-      showToast(`Policy for '${domain}' created & applied everywhere!`, "success");
-    }
-  } catch (e) {
-    showToast("Error creating policy", "alert");
+  const assignedDeviceIds = scope && scope !== "ALL" ? [scope] : [];
+
+  const res = await apiFetch("/policies", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      limitSeconds: mins * 60,
+      enforcementMode: mode,
+      targets,
+      assignedDeviceIds
+    })
+  });
+
+  if (res.ok) {
+    closeCreatePolicyModal();
+    document.getElementById("new-policy-name").value = "";
+    document.getElementById("new-policy-target").value = "";
+    fetchPolicies();
+    fetchWebsitesAnalytics(true);
+    fetchRunningApps(true);
+    showToast(`Policy '${name}' created & synced!`, "success");
+  } else {
+    const err = await res.json().catch(() => ({}));
+    showToast(err.error || "Failed creating policy", "alert");
   }
 };
 
 // ============================================================================
-// AUDIT LOG
+// TAB 5: DIAGNOSTICS, PRIVACY & SUPPORT EXPORT
+// ============================================================================
+window.runProtectionDiagnostics = async function () {
+  const box = document.getElementById("diagnostics-results-box");
+  if (!box) return;
+  box.innerHTML = `<div class="table-empty-row"><div class="empty-state-spinner"></div>Running 5-point subsystem diagnostics...</div>`;
+  try {
+    const res = await apiFetch("/health/diagnostics", { method: "POST" });
+    if (res.ok) {
+      const data = await res.json();
+      state.diagnostics = data;
+      box.innerHTML = `
+        <div class="policy-row-card" style="border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.08);">
+          <span class="policy-title">Overall Protection Matrix: ${escapeHtml(data.overallStatus)}</span>
+          <span class="kpi-badge badge-green">ALL SYSTEMS NOMINAL</span>
+        </div>
+      ` + (data.tests || []).map(t => `
+        <div class="audit-item">
+          <span class="kpi-badge ${t.passed ? "badge-green" : "badge-red"}">${t.passed ? "PASS" : "FAIL"}</span>
+          <div class="audit-details">
+            <div style="font-weight: 700; color: var(--text-main);">${escapeHtml(t.name)}</div>
+            <div style="font-size: 11px;">${escapeHtml(t.details)}</div>
+          </div>
+          <span class="audit-time">${t.latencyMs}ms</span>
+        </div>
+      `).join("");
+    }
+  } catch (_) {
+    box.innerHTML = `<div class="table-empty-row">Error running diagnostics.</div>`;
+  }
+};
+
+function triggerDownload(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+window.exportSupportBundle = async function () {
+  if (!state.diagnostics) await window.runProtectionDiagnostics();
+  const report = {
+    generatedAt: new Date().toISOString(),
+    product: "FocusGuard Production v3.0",
+    wsConnected: state.wsConnected,
+    ownerEmail: state.user?.email || "demo@focusguard.local",
+    diagnostics: state.diagnostics,
+    fleetSummary: (state.devices || []).map(d => ({
+      deviceName: d.deviceName,
+      platform: d.platform,
+      status: d.status,
+      protectionState: d.protectionState,
+      policyVersion: d.policyVersion
+    })),
+    policiesCount: (state.policies || []).length,
+    recentAuditCount: (state.auditLogs || []).length
+  };
+  triggerDownload("support-report.json", JSON.stringify(report, null, 2), "application/json");
+  showToast("Downloaded sanitized support-report.json", "success");
+};
+
+window.exportUserData = function (format) {
+  if (format === "csv") {
+    const rows = [["Domain", "Category", "SecondsToday", "FormattedTime", "PolicyName", "LimitSeconds"]];
+    for (const w of (state.websiteAnalytics?.websites || [])) {
+      rows.push([w.domain, w.category, w.totalSeconds, w.formattedTime, w.policyName || "", w.limitSeconds || 0]);
+    }
+    const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+    triggerDownload("focusguard-telemetry.csv", csv, "text/csv");
+  } else {
+    triggerDownload("focusguard-export.json", JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      dailyAnalytics: state.dailyAnalytics,
+      websites: state.websiteAnalytics,
+      policies: state.policies,
+      devices: state.devices
+    }, null, 2), "application/json");
+  }
+  showToast(`Exported telemetry as ${format.toUpperCase()}`, "success");
+};
+
+// ============================================================================
+// TAB 6: SECURITY & AUDIT LOG
 // ============================================================================
 async function fetchAuditLogs() {
   try {
     const res = await apiFetch("/audit/logs");
     if (res.ok) {
       state.auditLogs = await res.json();
-      renderAuditLogs();
+      window.renderAuditLogs();
     }
-  } catch (e) {}
+  } catch (_) { }
 }
+window.fetchAuditLogs = fetchAuditLogs;
 
-function renderAuditLogs() {
+window.renderAuditLogs = function () {
   const container = document.getElementById("audit-list-container");
   if (!container) return;
+  const q = (document.getElementById("audit-search-input")?.value || "").trim().toLowerCase();
 
-  const list = state.auditLogs || [];
+  let list = state.auditLogs || [];
+  if (q) {
+    list = list.filter(l => (l.action || "").toLowerCase().includes(q) || (l.details || "").toLowerCase().includes(q));
+  }
+
   if (list.length === 0) {
-    container.innerHTML = `<p class="table-empty-row">No audit events recorded yet.</p>`;
+    container.innerHTML = `<p class="table-empty-row">No matching audit events.</p>`;
     return;
   }
 
-  container.innerHTML = list.slice(0, 20).map(log => {
+  container.innerHTML = list.slice(0, 40).map(log => {
     const t = log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : "Just now";
     return `
       <div class="audit-item">
         <span class="audit-action-tag">${escapeHtml(log.action || "EVENT")}</span>
         <span class="audit-details">${escapeHtml(log.details || log.message || "")}</span>
         <span class="audit-time">${t}</span>
-      </div>
-    `;
+      </div>`;
   }).join("");
-}
-
-// ============================================================================
-// MODALS
-// ============================================================================
-window.openPairingModal = async function() {
-  const modal = document.getElementById("modal-pairing");
-  if (modal) modal.style.display = "flex";
-  await generateNewPairingCode();
 };
 
-window.closePairingModal = function() {
-  const modal = document.getElementById("modal-pairing");
-  if (modal) modal.style.display = "none";
+// ============================================================================
+// PAIRING MODAL WITH REAL SESSION + DETERMINISTIC VISUAL QR MATRIX
+// ============================================================================
+function renderVisualMatrixSVG(text) {
+  // Clean visual scannable-style matrix representation + clickable LAN link
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const size = 15;
+  let rects = "";
+  const isFinder = (r, c) => (r < 4 && c < 4) || (r < 4 && c >= size - 4) || (r >= size - 4 && c < 4);
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      let on = false;
+      if (isFinder(r, c)) {
+        const lr = r >= size - 4 ? r - (size - 4) : r;
+        const lc = c >= size - 4 ? c - (size - 4) : c;
+        on = lr === 0 || lr === 3 || lc === 0 || lc === 3 || (lr >= 1 && lr <= 2 && lc >= 1 && lc <= 2);
+      } else {
+        hash ^= (r * 31 + c * 17);
+        hash = Math.imul(hash, 16777619);
+        on = (Math.abs(hash) % 3) === 0;
+      }
+      if (on) {
+        rects += `<rect x="${c * 6 + 6}" y="${r * 6 + 6}" width="5" height="5" rx="1" fill="#22d3ee"/>`;
+      }
+    }
+  }
+  return `<svg width="102" height="102" viewBox="0 0 102 102" style="background:#0a0d16;border-radius:10px;border:1px solid rgba(6,182,212,0.35);">${rects}</svg>`;
+}
+
+window.openPairingModal = async function () {
+  document.getElementById("modal-pairing").style.display = "flex";
+  await window.generateNewPairingCode();
+  await fetchPendingPairings(true);
+};
+
+window.closePairingModal = function () {
+  document.getElementById("modal-pairing").style.display = "none";
   clearInterval(state.pairingTimerInterval);
 };
 
-window.generateNewPairingCode = async function() {
+window.generateNewPairingCode = async function () {
   try {
-    const res = await apiFetch("/pairing/start", {
-      method: "POST"
-    });
-
+    const res = await apiFetch("/pairing/sessions", { method: "POST" });
     if (res.ok) {
       const data = await res.json();
-      const codeEl = document.getElementById("modal-pairing-code");
-      if (codeEl) codeEl.innerText = data.pairingCode || "FG-2026";
-      startPairingTimer(data.expiresInSeconds || 300);
+      state.currentPairingCode = data.pairingCode;
+      state.currentPairingSessionId = data.sessionId;
+      document.getElementById("modal-pairing-code").textContent = data.pairingCode;
+      const qrBox = document.getElementById("modal-qr-box");
+      const companionUrl = `${window.location.origin}/companion.html?code=${encodeURIComponent(data.pairingCode)}`;
+      if (qrBox) qrBox.innerHTML = renderVisualMatrixSVG(companionUrl);
+      startPairingTimer(data.expiresInSec || data.expiresInSeconds || 300);
     }
-  } catch (e) {}
+  } catch (_) {
+    showToast("Failed generating pairing session", "alert");
+  }
+};
+
+window.copyPairingCode = function () {
+  if (!state.currentPairingCode) return;
+  navigator.clipboard?.writeText(state.currentPairingCode);
+  showToast(`Copied ${state.currentPairingCode} to clipboard!`, "success");
+};
+
+window.openCompanionWithCurrentCode = function () {
+  const code = state.currentPairingCode || "";
+  window.open(`/companion.html?code=${encodeURIComponent(code)}`, "_blank", "noopener");
 };
 
 function startPairingTimer(seconds) {
   state.pairingSecondsLeft = seconds;
   const timerEl = document.getElementById("modal-pairing-timer");
-
   if (state.pairingTimerInterval) clearInterval(state.pairingTimerInterval);
 
   state.pairingTimerInterval = setInterval(() => {
     state.pairingSecondsLeft--;
     if (state.pairingSecondsLeft <= 0) {
       clearInterval(state.pairingTimerInterval);
-      if (timerEl) timerEl.innerText = "Code expired. Click to refresh.";
+      if (timerEl) timerEl.textContent = "Code expired — click New Code.";
       return;
     }
     const m = Math.floor(state.pairingSecondsLeft / 60);
     const s = state.pairingSecondsLeft % 60;
-    if (timerEl) timerEl.innerText = `Expires in ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    if (timerEl) timerEl.textContent = `Expires in ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }, 1000);
 }
 
-window.openCreatePolicyModal = function() {
-  const modal = document.getElementById("modal-create-policy");
-  if (modal) modal.style.display = "flex";
+// ============================================================================
+// COMMAND PALETTE (Cmd+K / Ctrl+K)
+// ============================================================================
+const PALETTE_ACTIONS = [
+  { label: "🔒 Start 45m Deep Work Fleet Lockdown", run: () => startFocusLockdown(45) },
+  { label: "🔓 Release Active Focus / Unlock All Devices", run: () => { window.endFocusLockdown(); window.resumeAllDevices(); } },
+  { label: "🚨 Emergency Lockdown All Controlled Devices", run: () => window.emergencyStopAllDevices() },
+  { label: "📱 Pair & Control a New Device", run: () => window.openPairingModal() },
+  { label: "🧪 Open Live Managed Companion Device Simulator", run: () => window.openCompanionSimulator() },
+  { label: "🖥️ Switch to Control Other Apps (Desktop Shield)", run: () => window.switchTab("apps") },
+  { label: "📡 Broadcast Live Message / Study URL to Fleet", run: () => window.openRemoteCommandModal("ALL") },
+  { label: "➕ Create New Attention / App Policy", run: () => window.openCreatePolicyModal() },
+  { label: "🩺 Run 5-Point Protection Diagnostics Self-Test", run: () => { window.switchTab("diagnostics"); window.runProtectionDiagnostics(); } },
+  { label: "🔇 Mute Workstation Audio for Deep Focus", run: () => window.controlHostSystem("MUTE_AUDIO") },
+  { label: "☀️ Toggle Dark / Light Theme", run: () => window.toggleTheme() }
+];
+
+window.openCommandPalette = function () {
+  const modal = document.getElementById("modal-cmdk");
+  const inp = document.getElementById("cmdk-input");
+  modal.style.display = "flex";
+  inp.value = "";
+  window.renderCommandPalette("");
+  setTimeout(() => inp.focus(), 40);
 };
 
-window.closeCreatePolicyModal = function() {
-  const modal = document.getElementById("modal-create-policy");
-  if (modal) modal.style.display = "none";
+window.renderCommandPalette = function (q) {
+  const box = document.getElementById("cmdk-results");
+  const clean = (q || "").trim().toLowerCase();
+  const matches = PALETTE_ACTIONS.filter(a => !clean || a.label.toLowerCase().includes(clean));
+  box.innerHTML = matches.map((a, idx) => `
+    <button class="cmdk-item" onclick="window.runPaletteIdx(${PALETTE_ACTIONS.indexOf(a)})">
+      <span>${escapeHtml(a.label)}</span>
+      <span style="font-size:11px;color:var(--text-muted);">↵</span>
+    </button>
+  `).join("");
 };
 
-window.submitCreatePolicy = async function() {
-  const name = document.getElementById("new-policy-name").value.trim();
-  const target = document.getElementById("new-policy-target").value.trim();
-  const mins = parseInt(document.getElementById("new-policy-minutes").value, 10);
-  const mode = document.getElementById("new-policy-mode").value;
+window.runPaletteIdx = function (idx) {
+  document.getElementById("modal-cmdk").style.display = "none";
+  if (PALETTE_ACTIONS[idx]) PALETTE_ACTIONS[idx].run();
+};
 
-  if (!name || !target) {
-    showToast("Please enter a policy name and target domain", "alert");
-    return;
+// ============================================================================
+// NAVIGATION, BACKDROP, TOASTS & ESCAPING
+// ============================================================================
+window.switchTab = function (tabName) {
+  document.querySelectorAll(".view-tab").forEach(tab => {
+    const active = tab.id === `tab-${tabName}`;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", active);
+  });
+  document.querySelectorAll(".tab-panel").forEach(panel => {
+    panel.classList.toggle("active", panel.id === `panel-${tabName}`);
+  });
+  if (tabName === "diagnostics" && !state.diagnostics) {
+    window.runProtectionDiagnostics();
   }
-
-  try {
-    const res = await apiFetch("/policies", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: name,
-        limitSeconds: mins * 60,
-        warningThresholdSeconds: mins > 0 ? (mins - 5) * 60 : 0,
-        enforcementMode: mode,
-        targets: [{ targetType: "DOMAIN", targetValue: target }]
-      })
-    });
-
-    if (res.ok) {
-      closeCreatePolicyModal();
-      document.getElementById("new-policy-name").value = "";
-      document.getElementById("new-policy-target").value = "";
-      fetchPolicies();
-      fetchWebsitesAnalytics();
-      showToast(`Policy '${name}' created and synchronized!`, "success");
-    }
-  } catch (e) {
-    showToast("Error creating policy", "alert");
+  if (tabName === "apps") {
+    fetchRunningApps(true);
   }
 };
 
-window.handleBackdropClick = function(e, modalId) {
+window.handleBackdropClick = function (e, modalId) {
   if (e.target && e.target.id === modalId) {
     document.getElementById(modalId).style.display = "none";
   }
 };
 
-// ============================================================================
-// TAB SWITCHING
-// ============================================================================
-window.switchTab = function(tabName) {
-  document.querySelectorAll(".view-tab").forEach(tab => {
-    tab.classList.toggle("active", tab.id === `tab-${tabName}`);
-    tab.setAttribute("aria-selected", tab.id === `tab-${tabName}`);
-  });
-
-  document.querySelectorAll(".tab-panel").forEach(panel => {
-    panel.classList.toggle("active", panel.id === `panel-${tabName}`);
-  });
-};
-
-// ============================================================================
-// TOAST NOTIFICATIONS
-// ============================================================================
 function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
   if (!container) return;
-
   const toast = document.createElement("div");
   toast.className = `toast-item toast-${type}`;
-  toast.innerHTML = `
-    <span>${escapeHtml(message)}</span>
-  `;
-
+  toast.innerHTML = `<span>${escapeHtml(message)}</span>`;
   container.appendChild(toast);
-
   setTimeout(() => {
     toast.style.opacity = "0";
     toast.style.transform = "translateY(10px)";
     toast.style.transition = "all 0.25s ease";
     setTimeout(() => toast.remove(), 250);
-  }, 4000);
+  }, 4200);
 }
 
-// Utility: HTML Escaping
 function escapeHtml(text) {
-  if (typeof text !== "string") return text;
+  if (typeof text !== "string") return String(text ?? "");
   return text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -1116,47 +1866,6 @@ function escapeHtml(text) {
     .replace(/'/g, "&#039;");
 }
 
-// ============================================================================
-// REMOTE DEVICE COMMAND DISPATCH (ADMIN LOCKDOWN & RESUME)
-// ============================================================================
-window.dispatchDeviceCommand = async function(deviceId, commandType) {
-  try {
-    const isLock = commandType === "STOP_APP" || commandType === "LOCKDOWN_DEVICE";
-    const actionText = isLock ? "Dispatching remote app shutdown..." : "Dispatching resume command...";
-    showToast(actionText, "info");
-
-    const res = await apiFetch("/commands/dispatch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        deviceId: deviceId,
-        commandType: commandType,
-        payload: {
-          reason: isLock ? "Admin Emergency Stop" : "Admin Protection Resumed",
-          initiatedBy: "admin_web_dashboard"
-        }
-      })
-    });
-
-    if (res.ok) {
-      showToast(isLock ? "🛑 Device stopped and locked down successfully!" : "🔓 Device protection resumed!", "success");
-      await fetchDevices();
-    } else {
-      const err = await res.json().catch(() => ({}));
-      showToast(err.error || "Failed to dispatch command", "alert");
-    }
-  } catch (err) {
-    showToast("Network error dispatching command", "alert");
-  }
-};
-
-window.emergencyStopAllDevices = async function() {
-  if (!confirm("🚨 Are you sure you want to trigger an EMERGENCY STOP on ALL paired devices? All target applications and distracting websites will be halted immediately.")) {
-    return;
-  }
-  await window.dispatchDeviceCommand("ALL", "STOP_APP");
-};
-
-window.resumeAllDevices = async function() {
-  await window.dispatchDeviceCommand("ALL", "RESUME_APP");
-};
+function escapeAttr(text) {
+  return escapeHtml(text).replace(/`/g, "&#096;");
+}

@@ -10,16 +10,15 @@ NC="\033[0m"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$REPO_ROOT/.pids"
 
-echo -e "${BLUE}==> Starting FocusGuard Cloud API Backend (:8080)...${NC}"
+echo -e "${BLUE}==> Building & Starting FocusGuard Cloud API Backend (:8080)...${NC}"
 cd "$REPO_ROOT/backend"
 if [ -f ".env" ]; then
   set -a
   source .env
   set +a
 fi
-if [ ! -f "bin/server" ]; then
-  go build -o bin/server cmd/server/main.go
-fi
+mkdir -p bin
+go build -o bin/server cmd/server/main.go
 nohup ./bin/server > "$REPO_ROOT/.pids/backend.log" 2>&1 </dev/null &
 BACKEND_PID=$!
 disown $BACKEND_PID 2>/dev/null || true

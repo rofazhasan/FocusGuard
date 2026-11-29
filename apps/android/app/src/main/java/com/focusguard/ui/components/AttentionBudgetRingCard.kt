@@ -28,16 +28,16 @@ fun AttentionBudgetRingCard(
     val remainingMinutes = (totalMinutes - usedMinutes).coerceAtLeast(0)
 
     val statusColor = when {
-        fraction >= 1.0f -> FocusGuardTheme.Danger
-        fraction >= 0.8f -> FocusGuardTheme.Warning
-        else -> FocusGuardTheme.Accent
+        fraction >= 1.0f -> FocusGuardColors.Danger
+        fraction >= 0.8f -> FocusGuardColors.Warning
+        else -> FocusGuardColors.Accent
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(FocusGuardTheme.Surface, RoundedCornerShape(16.dp))
-            .border(1.dp, FocusGuardTheme.Border, RoundedCornerShape(16.dp))
+            .background(FocusGuardColors.Surface, RoundedCornerShape(16.dp))
+            .border(1.dp, FocusGuardColors.Border, RoundedCornerShape(16.dp))
             .padding(20.dp)
     ) {
         Row(
@@ -53,13 +53,13 @@ fun AttentionBudgetRingCard(
                     val strokeWidth = 10.dp.toPx()
 
                     drawCircle(
-                        color = FocusGuardTheme.Border,
+                        color = FocusGuardColors.Border,
                         style = Stroke(width = strokeWidth)
                     )
 
                     drawArc(
                         brush = Brush.sweepGradient(
-                            colors = listOf(statusColor, FocusGuardTheme.Violet, statusColor)
+                            colors = listOf(statusColor, FocusGuardColors.Violet, statusColor)
                         ),
                         startAngle = -90f,
                         sweepAngle = fraction * 360f,
@@ -73,13 +73,13 @@ fun AttentionBudgetRingCard(
                         text = "${(fraction * 100).toInt()}%",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = FocusGuardTheme.TextPrimary
+                        color = FocusGuardColors.TextPrimary
                     )
                     Text(
                         text = "consumed",
                         fontSize = 9.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = FocusGuardTheme.TextMuted
+                        color = FocusGuardColors.TextMuted
                     )
                 }
             }
@@ -91,7 +91,7 @@ fun AttentionBudgetRingCard(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
-                    color = FocusGuardTheme.TextSecondary
+                    color = FocusGuardColors.TextSecondary
                 )
 
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -105,7 +105,7 @@ fun AttentionBudgetRingCard(
                         text = " / $totalMinutes min",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = FocusGuardTheme.TextSecondary,
+                        color = FocusGuardColors.TextSecondary,
                         modifier = Modifier.padding(bottom = 2.dp, start = 4.dp)
                     )
                 }
@@ -118,7 +118,7 @@ fun AttentionBudgetRingCard(
                     Text(
                         text = if (remainingMinutes == 0) "Budget exhausted" else "$remainingMinutes m remaining today",
                         fontSize = 12.sp,
-                        color = if (remainingMinutes == 0) FocusGuardTheme.Danger else FocusGuardTheme.TextSecondary,
+                        color = if (remainingMinutes == 0) FocusGuardColors.Danger else FocusGuardColors.TextSecondary,
                         fontWeight = FontWeight.Medium
                     )
                 }

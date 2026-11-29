@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FocusGuard — Managed Companion Client</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .companion-shell { max-width: 520px; margin: 32px auto; padding: 0 16px; }
+    .companion-card { background: var(--bg-glass-card); border: 1px solid var(--border-medium); border-radius: var(--radius-xl); padding: 24px; box-shadow: var(--shadow-lg); backdrop-filter: blur(18px); }
+    .code-input { font-family: var(--font-mono); font-size: 20px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; text-align: center; }
+    .nudge-banner { display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: var(--radius-md); background: rgba(6, 182, 212, 0.14); border: 1px solid rgba(6, 182, 212, 0.45); color: #cffafe; }
+    .lockdown-overlay { position: fixed; inset: 0; z-index: 9999; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(9, 10, 15, 0.96); backdrop-filter: blur(16px); }
+    .lockdown-panel { max-width: 440px; width: 100%; background: #121621; border: 1px solid rgba(239, 68, 68, 0.5); border-radius: 20px; padding: 28px; text-align: center; box-shadow: var(--shadow-glow-red); }
+  </style>
+</head>
+<body class="theme-dark">
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <main class="companion-shell">
+    <div class="companion-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 18px;">
+        <div>
+          <div style="font-weight:800; font-size:18px;">FOCUS<span class="gradient-text">GUARD</span> COMPANION</div>
+          <div style="font-size:12px; color:var(--text-secondary);">Managed Endpoint Portal &bull; Live Fleet Sync</div>
+        </div>
+        <span id="sync-badge" class="kpi-badge badge-yellow">UNPAIRED</span>
+      </div>
+
+      <div id="nudge-banner" class="nudge-banner">
+        <div style="font-size:11px; font-weight:700; text-transform:uppercase; color:var(--accent-cyan);">Controller Message</div>
+        <div id="nudge-text" style="font-size:14px; font-weight:600; margin-top:4px;"></div>
+      </div>
+
+      <!-- Pairing View -->
+      <section id="view-pair">
+        <p style="font-size:13px; color:var(--text-secondary); margin-bottom:16px;">
+          Enter the 6-character pairing code from your Owner Command Center to enroll this device under real-time WebSocket governance.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <input id="input-device-name" class="form-input" type="text" placeholder="Device Name (e.g. Rofaz's Lab Laptop)" value="Companion Web Device">
+          <select id="input-platform" class="form-input">
+            <option value="ANDROID">Android Companion</option>
+            <option value="WINDOWS">Windows Laptop</option>
+            <option value="MACOS">macOS Workstation</option>
+            <option value="BROWSER">Mobile / Desktop Browser</option>
+          </select>
+          <input id="input-pair-code" class="form-input code-input" type="text" placeholder="FG-XXXXXX" maxlength="10">
+          <button id="btn-pair-submit" class="btn btn-primary" onclick="submitPairing()">Request Enrollment</button>
+          <div id="pair-status-msg" style="font-size:12px; text-align:center; color:var(--text-secondary);"></div>
+        </div>
+      </section>
+
+      <!-- Paired Active View -->
+      <section id="view-active" style="display:none;">
+        <div class="device-keys-box" style="margin-bottom:16px;">
+          <div>Device: <strong id="paired-device-name" style="color:#fff;">—</strong></div>
+          <div>Node ID: <span id="paired-device-id" style="font-family:var(--font-mono);">—</span></div>
+          <div>Policy Version: <strong id="paired-policy-ver" style="color:var(--accent-cyan);">v1</strong> &bull; State: <strong id="paired-prot-state" style="color:var(--accent-emerald);">PROTECTED</strong></div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <label style="font-size:12px; color:var(--text-secondary);">Simulated Active Target / Study Domain</label>
+          <div style="display:flex; gap:8px;">
+            <input id="input-active-target" class="form-input" type="text" value="youtube.com" placeholder="e.g. youtube.com">
+            <button class="btn btn-secondary btn-sm" onclick="sendHeartbeat()">Heartbeat</button>
+          </div>
+          <button class="btn btn-outline" onclick="requestExtraTime()">Ask Controller for +15 Minutes</button>
+          <button class="btn btn-sm" style="background:transparent; color:var(--text-muted);" onclick="resetPairing()">Unpair Local Session</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Full-Screen Remote Lockdown Overlay -->
+  <div id="lockdown-overlay" class="lockdown-overlay">
+    <div class="lockdown-panel">
+      <div style="font-size:40px; margin-bottom:10px;">🔒</div>
+      <h2 style="font-size:22px; font-weight:800; color:#fff; margin-bottom:8px;">Remote Lockdown Active</h2>
+      <p id="lockdown-reason" style="font-size:13px; color:#cbd5e1; margin-bottom:20px;">
+        Your controller placed this companion device into deep focus lockdown.
+      </p>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <button class="btn btn-primary" onclick="requestExtraTime()">Ask Controller for +15 Minutes</button>
+        <div id="ext-feedback" style="font-size:12px; color:var(--accent-cyan);"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = `${window.location.origin}/api/v1`;
+    const WS_BASE = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
+
+    let state = {
+      deviceId: localStorage.getItem("fg_comp_device_id") || "",
+      deviceToken: localStorage.getItem("fg_comp_device_token") || "",
+      deviceName: localStorage.getItem("fg_comp_device_name") || "Companion Web Device",
+      ws: null,
+      pollTimer: null
+    };
+
+    function normalizeCode(raw) {
+      let c = (raw || "").trim().toUpperCase().replace(/\s+/g, "").replace(/_/g, "");
+      if (c.startsWith("FG") && !c.startsWith("FG-")) c = "FG-" + c.slice(2);
+      else if (c && !c.startsWith("FG-")) c = "FG-" + c;
+      return c;
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get("code");
+      if (code) document.getElementById("input-pair-code").value = normalizeCode(code);
+
+      if (state.deviceId && state.deviceToken) {
+        enterPairedMode();
+      }
+    });
+
+    async function submitPairing() {
+      const code = normalizeCode(document.getElementById("input-pair-code").value);
+      const deviceName = document.getElementById("input-device-name").value.trim() || "Companion Web Device";
+      const platform = document.getElementById("input-platform").value;
+      const msg = document.getElementById("pair-status-msg");
+
+      if (!code || code.length < 5) {
+        msg.textContent = "Please enter a valid FG-XXXXXX pairing code.";
+        msg.style.color = "#f87171";
+        return;
+      }
+
+      msg.textContent = "Submitting Ed25519 enrollment request...";
+      msg.style.color = "#38bdf8";
+
+      try {
+        const res = await fetch(`${API_BASE}/pairing/request`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairingCode: code,
+            deviceName,
+            platform,
+            clientType: platform === "ANDROID" ? "ANDROID_APP" : (platform === "WINDOWS" ? "WINDOWS_AGENT" : "EXTENSION"),
+            appVersion: "3.0.0",
+            publicKey: "companion_ed25519_" + Math.random().toString(36).slice(2),
+            keyAlgorithm: "Ed25519"
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          msg.textContent = data.error?.message || "Invalid or expired pairing code.";
+          msg.style.color = "#f87171";
+          return;
+        }
+        msg.textContent = "Waiting for Owner approval in Command Center...";
+        msg.style.color = "#fbbf24";
+        state.deviceName = deviceName;
+        pollSession(data.sessionId);
+      } catch (e) {
+        msg.textContent = "Network error contacting FocusGuard server.";
+        msg.style.color = "#f87171";
+      }
+    }
+
+    function pollSession(sessionId) {
+      if (state.pollTimer) clearInterval(state.pollTimer);
+      state.pollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`${API_BASE}/pairing/sessions/${sessionId}/status`);
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.status === "APPROVED" && data.deviceToken) {
+            clearInterval(state.pollTimer);
+            state.deviceId = data.deviceId;
+            state.deviceToken = data.deviceToken;
+            localStorage.setItem("fg_comp_device_id", state.deviceId);
+            localStorage.setItem("fg_comp_device_token", state.deviceToken);
+            localStorage.setItem("fg_comp_device_name", state.deviceName);
+            enterPairedMode();
+          } else if (data.status === "REJECTED" || data.status === "EXPIRED" || data.status === "CANCELLED") {
+            clearInterval(state.pollTimer);
+            document.getElementById("pair-status-msg").textContent = `Pairing ${data.status.toLowerCase()}.`;
+            document.getElementById("pair-status-msg").style.color = "#f87171";
+          }
+        } catch (_) {}
+      }, 1500);
+    }
+
+    function enterPairedMode() {
+      document.getElementById("view-pair").style.display = "none";
+      document.getElementById("view-active").style.display = "block";
+      document.getElementById("paired-device-name").textContent = state.deviceName;
+      document.getElementById("paired-device-id").textContent = state.deviceId.slice(0, 18) + "...";
+      const badge = document.getElementById("sync-badge");
+      badge.className = "kpi-badge badge-green";
+      badge.textContent = "LIVE SYNC";
+      connectWS();
+      sendHeartbeat();
+      setInterval(pollCommands, 5000);
+    }
+
+    function connectWS() {
+      if (!state.deviceToken) return;
+      try {
+        state.ws = new WebSocket(`${WS_BASE}?token=${encodeURIComponent(state.deviceToken)}`);
+        state.ws.onmessage = (ev) => {
+          try { handleEvent(JSON.parse(ev.data)); } catch (_) {}
+        };
+        state.ws.onclose = () => setTimeout(connectWS, 3000);
+      } catch (_) {}
+    }
+
+    function handleEvent(msg) {
+      const ev = msg.event || msg.type;
+      const p = msg.payload || {};
+      if (ev === "REMOTE_COMMAND") {
+        const targetId = p.deviceId;
+        if (targetId && targetId !== "ALL" && targetId !== state.deviceId) return;
+        applyCommand(p.commandType, p.payload || {}, p.commandId);
+      } else if (ev === "FOCUS_STARTED") {
+        document.getElementById("lockdown-reason").textContent = "Deep Work Focus Lockdown is active across your fleet.";
+        document.getElementById("lockdown-overlay").style.display = "flex";
+      } else if (ev === "FOCUS_ENDED") {
+        document.getElementById("lockdown-overlay").style.display = "none";
+      } else if (ev === "TIME_EXTENSION_DECIDED" && p.deviceId === state.deviceId) {
+        if (p.status === "APPROVED") {
+          document.getElementById("lockdown-overlay").style.display = "none";
+          document.getElementById("ext-feedback").textContent = `Granted +${p.grantedMinutes}m!`;
+        } else {
+          document.getElementById("ext-feedback").textContent = "Request declined by controller.";
+        }
+      } else if (ev === "DEVICE_REVOKED" && p.deviceId === state.deviceId) {
+        resetPairing();
+      }
+    }
+
+    async function applyCommand(cmdType, payload, commandId) {
+      if (cmdType === "LOCKDOWN_DEVICE" || cmdType === "STOP_APP") {
+        document.getElementById("lockdown-reason").textContent = payload.reason || payload.message || "Remote controller initiated lockdown.";
+        document.getElementById("lockdown-overlay").style.display = "flex";
+        document.getElementById("paired-prot-state").textContent = "LOCKED";
+        document.getElementById("paired-prot-state").style.color = "#f87171";
+      } else if (cmdType === "UNLOCK_DEVICE" || cmdType === "RESUME_APP") {
+        document.getElementById("lockdown-overlay").style.display = "none";
+        document.getElementById("paired-prot-state").textContent = "PROTECTED";
+        document.getElementById("paired-prot-state").style.color = "var(--accent-emerald)";
+      } else if (cmdType === "NUDGE" || payload.message) {
+        document.getElementById("nudge-text").textContent = payload.message || payload.reason || "Stay focused!";
+        document.getElementById("nudge-banner").style.display = "block";
+      } else if (cmdType === "OPEN_URL" && payload.url) {
+        window.open(payload.url, "_blank", "noopener");
+      }
+      if (commandId) {
+        await fetch(`${API_BASE}/commands/${commandId}/ack`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${state.deviceToken}` },
+          body: JSON.stringify({ status: "SUCCEEDED" })
+        }).catch(() => {});
+      }
+    }
+
+    async function pollCommands() {
+      if (!state.deviceToken) return;
+      try {
+        const res = await fetch(`${API_BASE}/commands/pending`, {
+          headers: { "Authorization": `Bearer ${state.deviceToken}` }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        for (const cmd of (data.commands || [])) {
+          await applyCommand(cmd.commandType, cmd.payload || {}, cmd.commandId);
+        }
+      } catch (_) {}
+    }
+
+    async function sendHeartbeat() {
+      if (!state.deviceToken || !state.deviceId) return;
+      const activeTarget = document.getElementById("input-active-target").value.trim();
+      const res = await fetch(`${API_BASE}/devices/${state.deviceId}/heartbeat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${state.deviceToken}` },
+        body: JSON.stringify({ appVersion: "3.0.0", policyVersion: 1, protectionState: "PROTECTED", healthMetadata: { activeTarget } })
+      }).catch(() => null);
+      if (res && res.ok) {
+        const d = await res.json();
+        document.getElementById("paired-policy-ver").textContent = `v${d.latestPolicyVersion || 1}`;
+      }
+    }
+
+    async function requestExtraTime() {
+      const targetValue = document.getElementById("input-active-target").value.trim() || "youtube.com";
+      const fb = document.getElementById("ext-feedback");
+      fb.textContent = "Sending +15m request to controller...";
+      try {
+        const res = await fetch(`${API_BASE}/requests/extension`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${state.deviceToken}` },
+          body: JSON.stringify({
+            deviceId: state.deviceId,
+            deviceName: state.deviceName,
+            targetValue,
+            requestedMinutes: 15,
+            reason: "Need +15 minutes for lecture / study review"
+          })
+        });
+        fb.textContent = res.ok ? "Request sent! Waiting for controller approval..." : "Could not send request.";
+      } catch (_) {
+        fb.textContent = "Network error sending request.";
+      }
+    }
+
+    function resetPairing() {
+      localStorage.removeItem("fg_comp_device_id");
+      localStorage.removeItem("fg_comp_device_token");
+      location.reload();
+    }
+  </script>
+</body>
+</html>

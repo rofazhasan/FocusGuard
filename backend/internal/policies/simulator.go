@@ -34,6 +34,7 @@ type ConflictWarning struct {
 
 type ExplainRequest struct {
 	CandidateDomain string `json:"candidateDomain"`
+	Target          string `json:"target,omitempty"`
 	DeviceID        string `json:"deviceId,omitempty"`
 	Time            string `json:"time,omitempty"` // RFC3339
 }
@@ -43,6 +44,9 @@ type ExplainResult struct {
 	NormalizedHost  string `json:"normalizedHost"`
 	Category        string `json:"category"`
 	IsBlocked       bool   `json:"isBlocked"`
+	Allowed         bool   `json:"allowed"`
+	UsedSeconds     int    `json:"usedSeconds"`
+	LimitSeconds    int    `json:"limitSeconds"`
 	BlockingPolicy  string `json:"blockingPolicy,omitempty"`
 	Reason          string `json:"reason"`
 	EnforcingLayer  string `json:"enforcingLayer"` // "BROWSER_EXTENSION", "VPN_DNS_SINKHOLE", "MACOS_MANAGED_SETTINGS"
@@ -144,21 +148,42 @@ func (s *Simulator) Simulate(userID string, req SimulationRequest) SimulationRes
 }
 
 func (s *Simulator) Explain(userID string, req ExplainRequest) ExplainResult {
-	normHost := NormalizeDomain(req.CandidateDomain)
+	rawCandidate := strings.TrimSpace(req.CandidateDomain)
+	if rawCandidate == "" {
+		rawCandidate = strings.TrimSpace(req.Target)
+	}
+	normHost := NormalizeDomain(rawCandidate)
 	cat := s.matcher.GetCategory(normHost)
 
 	result := ExplainResult{
-		CandidateDomain: req.CandidateDomain,
+		CandidateDomain: rawCandidate,
 		NormalizedHost:  normHost,
 		Category:        cat,
 		IsBlocked:       false,
-		Reason:          "No active restriction in effect.",
+		Allowed:         true,
+		Reason:          "No active restriction in effect. Traffic permitted.",
 		EnforcingLayer:  "LOCAL_POLICY_ENGINE",
 		NextResetTime:   "12:00 AM UTC",
 	}
 
-	// Check if in database policies
+	// Check today's cumulative usage if DB available
+	usedSeconds := 0
 	if s.db != nil && userID != "" {
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(total_duration_seconds), 0) FROM usage_aggregates WHERE user_id = $1 AND LOWER(target_value) = LOWER($2)`, userID, normHost).Scan(&usedSeconds)
+		result.UsedSeconds = usedSeconds
+
+		// Check if an active Focus Lockdown is currently running
+		var activeFocusCount int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM focus_sessions WHERE user_id = $1 AND is_completed = 0 AND ended_at > CURRENT_TIMESTAMP`, userID).Scan(&activeFocusCount)
+		if activeFocusCount > 0 && (cat == "VIDEO" || cat == "SOCIAL" || cat == "GAMING") {
+			result.IsBlocked = true
+			result.Allowed = false
+			result.BlockingPolicy = "Active Deep Work Focus Lockdown"
+			result.Reason = "Blocked immediately during active Focus Lockdown (" + cat + " distractor)."
+			result.EnforcingLayer = "BROWSER_EXTENSION (Session DNR) • MACOS_AGENT • FLEET_LOCK"
+			return result
+		}
+
 		rows, err := s.db.Query(`SELECT p.name, p.enforcement_mode, p.limit_seconds, pt.target_type, pt.target_value
 		                          FROM policies p
 		                          JOIN policy_targets pt ON p.id = pt.policy_id
@@ -170,32 +195,56 @@ func (s *Simulator) Explain(userID string, req ExplainRequest) ExplainResult {
 				var pLimit int
 				var ptType, ptVal string
 				if err := rows.Scan(&pName, &pMode, &pLimit, &ptType, &ptVal); err == nil {
-					if ptType == string(TargetWebsite) && IsDomainMatch(normHost, ptVal) {
-						result.IsBlocked = true
+					upperType := strings.ToUpper(ptType)
+					matchedDomain := (upperType == "WEBSITE" || upperType == "DOMAIN") && IsDomainMatch(normHost, ptVal)
+					matchedApp := upperType == "APP" && strings.EqualFold(strings.TrimSuffix(rawCandidate, ".app"), strings.TrimSuffix(ptVal, ".app"))
+					matchedCat := upperType == "CATEGORY" && strings.EqualFold(ptVal, cat)
+
+					if matchedDomain || matchedApp || matchedCat {
+						result.LimitSeconds = pLimit
 						result.BlockingPolicy = pName
-						if pLimit > 0 {
-							result.Reason = "Daily attention budget reached (" + pName + ")."
-						} else {
-							result.Reason = "Domain explicitly restricted by policy (" + pName + ")."
+						if strings.ToUpper(pMode) == "ALLOW" {
+							result.IsBlocked = false
+							result.Allowed = true
+							result.Reason = "Explicitly permitted by allowlist policy (" + pName + ")."
+							result.EnforcingLayer = "POLICY_ALLOWLIST"
+							return result
 						}
-						result.EnforcingLayer = "BROWSER_EXTENSION / VPN_DNS_SINKHOLE"
-						return result
-					}
-					if ptType == string(TargetCategory) && strings.EqualFold(ptVal, cat) {
-						result.IsBlocked = true
-						result.BlockingPolicy = pName
-						result.Reason = "Category " + cat + " restricted by policy (" + pName + ")."
-						result.EnforcingLayer = "VPN_DNS_SINKHOLE / EXTENSION"
+						if pLimit == 0 {
+							result.IsBlocked = true
+							result.Allowed = false
+							result.Reason = "Target strictly blocked 24/7 by policy '" + pName + "'."
+							if matchedApp {
+								result.EnforcingLayer = "MACOS_APP_CONTROLLER • OS_SHIELD"
+							} else {
+								result.EnforcingLayer = "BROWSER_EXTENSION (DNR) • VPN_DNS_SINKHOLE"
+							}
+							return result
+						}
+						if usedSeconds >= pLimit {
+							result.IsBlocked = true
+							result.Allowed = false
+							result.Reason = "Daily attention budget exhausted (" + pName + ")."
+							result.EnforcingLayer = "BROWSER_EXTENSION (DNR) • MACOS_AGENT"
+							return result
+						}
+						// Policy exists, still within budget!
+						result.IsBlocked = false
+						result.Allowed = true
+						result.Reason = "Monitored under '" + pName + "' — within daily attention budget."
+						result.EnforcingLayer = "BROWSER_EXTENSION (DNR) • MACOS_AGENT"
 						return result
 					}
 				}
 			}
 		}
+		return result
 	}
 
-	// Default known distractor check
+	// Stateless fallback (unit tests with nil DB)
 	if cat == "VIDEO" || cat == "SOCIAL" {
 		result.IsBlocked = true
+		result.Allowed = false
 		result.BlockingPolicy = "Default Attention Protection"
 		result.Reason = "Category " + cat + " identified as entertainment/distraction."
 		result.EnforcingLayer = "BROWSER_EXTENSION"

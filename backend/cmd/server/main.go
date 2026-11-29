@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/focusguard/focusguard/backend/internal/analytics"
+	"github.com/focusguard/focusguard/backend/internal/appcontrol"
 	"github.com/focusguard/focusguard/backend/internal/audit"
 	"github.com/focusguard/focusguard/backend/internal/auth"
 	"github.com/focusguard/focusguard/backend/internal/collector"
@@ -129,6 +130,7 @@ func main() {
 	auditHandler := audit.NewHandler(db)
 	protectionHandler := health.NewProtectionHandler(db, wsHub)
 	batchEventsHandler := events.NewBatchHandler(db, wsHub)
+	appControlHandler := appcontrol.NewHandler(db, wsHub)
 
 	// Ensure default primary owner exists for instant zero-friction usability
 	defaultUserID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
@@ -203,6 +205,8 @@ func main() {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestIDMiddleware)
+	r.Use(middleware.SecurityHeadersMiddleware)
+	r.Use(middleware.MaxBodyBytesMiddleware(1 << 20))
 	r.Use(chiMiddleware.Logger)
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(chiMiddleware.Timeout(30 * time.Second))
@@ -215,18 +219,22 @@ func main() {
 	} else if envMode != "production" {
 		allowedOrigins = []string{
 			"http://localhost:3000",
+			"http://localhost:3001",
 			"http://localhost:5173",
 			"http://localhost:8080",
 			"http://127.0.0.1:3000",
+			"http://127.0.0.1:3001",
 			"http://127.0.0.1:5173",
 			"http://127.0.0.1:8080",
+			"chrome-extension://*",
+			"moz-extension://*",
 		}
 		allowCreds = true
 	}
 
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   allowedOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID", "If-None-Match"},
 		ExposedHeaders:   []string{"Link", "X-Server-Timestamp", "X-Request-ID", "X-Policy-Version", "ETag"},
 		AllowCredentials: allowCreds,
@@ -284,10 +292,13 @@ func main() {
 		// Device Management (Owner)
 		r.Post("/api/v1/devices/register", devicesHandler.RegisterDevice)
 		r.Get("/api/v1/devices", devicesHandler.ListDevices)
+		r.Patch("/api/v1/devices/{id}", devicesHandler.UpdateDevice)
 		r.Post("/api/v1/devices/{id}/revoke", devicesHandler.RevokeDevice)
 
 		// Pairing Management (Owner)
 		r.Post("/api/v1/pairing/sessions", pairingHandler.CreateSession)
+		r.Post("/api/v1/pairing/start", pairingHandler.CreateSession)
+		r.Get("/api/v1/pairing/pending", pairingHandler.ListPendingSessions)
 		r.Post("/api/v1/pairing/sessions/{id}/approve", pairingHandler.ApproveRequest)
 		r.Post("/api/v1/pairing/sessions/{id}/reject", pairingHandler.RejectRequest)
 		r.Post("/api/v1/pairing/sessions/{id}/cancel", pairingHandler.CancelSession)
@@ -304,8 +315,15 @@ func main() {
 		r.Post("/api/v1/policies/simulate", policiesHandler.SimulatePolicy)
 		r.Post("/api/v1/policies/explain", policiesHandler.ExplainPolicy)
 
+		// Local & Host Application Control + Time Extension Approvals
+		r.Get("/api/v1/apps/running", appControlHandler.ListRunningApps)
+		r.Post("/api/v1/apps/control", appControlHandler.ControlApp)
+		r.Get("/api/v1/requests/pending", appControlHandler.ListPendingExtensionRequests)
+		r.Post("/api/v1/requests/{id}/decide", appControlHandler.DecideExtensionRequest)
+
 		// Commands & Audit
 		r.Post("/api/v1/commands/dispatch", commandsHandler.DispatchCommand)
+		r.Get("/api/v1/commands/history", commandsHandler.ListCommandHistory)
 		r.Get("/api/v1/audit/logs", auditHandler.GetAuditLogs)
 
 		// Fleet Health & Diagnostics
@@ -339,6 +357,7 @@ func main() {
 		r.Post("/api/v1/events/batch", batchEventsHandler.HandleBatchEvents)
 		r.Post("/api/v1/commands/{id}/ack", commandsHandler.AcknowledgeCommand)
 		r.Get("/api/v1/commands/pending", commandsHandler.GetPendingCommands)
+		r.Post("/api/v1/requests/extension", appControlHandler.CreateTimeExtensionRequest)
 	})
 
 	server := &http.Server{

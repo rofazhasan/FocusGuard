@@ -16,6 +16,7 @@ help:
 	@echo "  make test           - Run all test suites (Backend, Extension, Proofs)"
 	@echo "  make test-backend   - Run Go backend unit and route tests"
 	@echo "  make test-extension - Run WebExtension DNR and PSL test suite"
+	@echo "  make test-android-app - Run Android Kotlin unit tests (apps/android-app)"
 	@echo "  make test-proofs    - Run macOS & Android native proof pipelines"
 	@echo "  make start          - Start full stack locally (Backend :8080, Web :3001)"
 	@echo "  make stop           - Stop all local FocusGuard services"
@@ -49,6 +50,10 @@ test-backend:
 test-extension:
 	@echo "==> Running WebExtensions DNR & PSL Tests..."
 	@node apps/extension/tests/test_extension.js
+
+test-android-app:
+	@echo "==> Running FocusGuard Android App JVM Unit Tests..."
+	@cd apps/android-app && { [ -n "$$JAVA_HOME" ] || [ ! -d /opt/homebrew/opt/openjdk ] || export JAVA_HOME=/opt/homebrew/opt/openjdk PATH="/opt/homebrew/opt/openjdk/bin:$$PATH"; ./gradlew testDebugUnitTest --no-daemon; }
 
 test-proofs:
 	@echo "==> Running macOS Screen Time Proof (Proof A)..."

@@ -1,0 +1,693 @@
+\documentclass[11pt,a4paper]{report}
+
+% ============================================================================
+% CSE-3200 Formal Academic Report — RUET (Concise ~20-Page Edition)
+% Strict Typography: Times New Roman (Body & Headings) + JetBrains Mono (Code)
+% Compiled via XeTeX (Tectonic)
+% Roll Sequence: 2203027, 2203036 (Strictly Ascending Everywhere)
+% ============================================================================
+\usepackage[top=0.78in,bottom=0.78in,left=0.85in,right=0.8in]{geometry}
+\usepackage{fontspec}
+\setmainfont{Times New Roman}[
+  BoldFont       = {Times New Roman Bold},
+  ItalicFont     = {Times New Roman Italic},
+  BoldItalicFont = {Times New Roman Bold Italic}
+]
+\setsansfont{Times New Roman}
+\setmonofont{JetBrains Mono}[
+  Scale          = 0.80,
+  Contextuals    = Alternate
+]
+
+\usepackage{setspace}
+\setstretch{1.10}
+\setlength{\parskip}{0.32em}
+\setlength{\parindent}{0pt}
+\emergencystretch=3em
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{listings}
+\usepackage[hidelinks,hypertexnames=false]{hyperref}
+
+% Formal Academic Color Palette (print-safe dark navy & slate)
+\definecolor{ruetnavy}{HTML}{0F2537}
+\definecolor{slateink}{HTML}{1E293B}
+\definecolor{mutedgray}{HTML}{475569}
+\definecolor{codebg}{HTML}{F8FAFC}
+\definecolor{codeframe}{HTML}{CBD5E1}
+\definecolor{keywordblue}{HTML}{0B3D91}
+\definecolor{commentgreen}{HTML}{33691E}
+\definecolor{stringbrown}{HTML}{7C2D12}
+
+\captionsetup{
+  font={footnotesize},
+  labelfont={bf,color=ruetnavy},
+  margin=4pt,
+  skip=4pt
+}
+
+% Compact Formal Chapter & Section Formatting (Times New Roman)
+\titleformat{\chapter}[hang]
+  {\normalfont\Large\bfseries\color{ruetnavy}}
+  {\MakeUppercase{\chaptertitlename}\ \thechapter\ :}{0.5em}{}
+  [\vspace{3pt}\titlerule]
+\titlespacing*{\chapter}{0pt}{-14pt}{10pt}
+
+\titleformat{\section}
+  {\normalfont\large\bfseries\color{ruetnavy}}
+  {\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+
+\titleformat{\subsection}
+  {\normalfont\normalsize\bfseries\color{slateink}}
+  {\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{6pt}{2pt}
+
+% Code Listings in JetBrains Mono
+\lstdefinestyle{jetbrainsstyle}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\scriptsize\linespread{1.05}\selectfont,
+  keywordstyle=\color{keywordblue}\bfseries,
+  commentstyle=\color{commentgreen}\itshape,
+  stringstyle=\color{stringbrown},
+  numberstyle=\ttfamily\tiny\color{mutedgray},
+  numbers=left,
+  numbersep=6pt,
+  frame=single,
+  rulecolor=\color{codeframe},
+  breaklines=true,
+  keepspaces=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+  xleftmargin=12pt,
+  xrightmargin=3pt,
+  aboveskip=6pt,
+  belowskip=6pt
+}
+\lstset{style=jetbrainsstyle}
+
+% Headers and Footers (Strict Roll Order: 2203027, 2203036)
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\textit{CSE-3200: Software Development Project II --- FocusGuard}}
+\fancyhead[R]{\footnotesize\textit{Dept. of CSE, RUET}}
+\fancyfoot[L]{\footnotesize Roll: \texttt{2203027}, \texttt{2203036}}
+\fancyfoot[R]{\footnotesize Page \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\setlength{\headheight}{14pt}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[L]{\footnotesize Roll: \texttt{2203027}, \texttt{2203036}}
+  \fancyfoot[R]{\footnotesize Page \thepage}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0.4pt}
+}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\begin{document}
+
+% ============================================================================
+% TITLE PAGE (FORMAL RUET FORMAT — ROLL 2203027 FIRST, THEN 2203036)
+% ============================================================================
+\begin{titlepage}
+\begin{center}
+  \vspace*{0.15cm}
+  {\Large\bfseries\MakeUppercase{Rajshahi University of Engineering \& Technology}}\\[3pt]
+  {\large\bfseries Department of Computer Science \& Engineering}\\[2pt]
+  {\normalsize Kazla, Rajshahi-6204, Bangladesh}\\[0.5cm]
+
+  \rule{\textwidth}{1.2pt}\\[3pt]
+  {\large\bfseries COURSE CODE: CSE-3200}\\[2pt]
+  {\Large\bfseries SOFTWARE DEVELOPMENT PROJECT II}\\[2pt]
+  {\normalsize\textit{3rd Year Even Semester Formal Project Report}}\\[3pt]
+  \rule{\textwidth}{1.2pt}\\[0.6cm]
+
+  \includegraphics[width=2.2cm]{../../apps/web/assets/logo.png}\\[0.45cm]
+
+  {\LARGE\bfseries FocusGuard: A Consent-Based, Cross-Platform Distributed Attention Governance, Desktop App Shield, and Remote Fleet Control Platform}\\[0.4cm]
+  {\small Source Repository: \href{https://github.com/rofazhasan/FocusGuard}{\texttt{https://github.com/rofazhasan/FocusGuard}}}\\[2pt]
+  {\small Live Interactive Simulator: \href{https://rofazhasan.github.io/FocusGuard/}{\texttt{https://rofazhasan.github.io/FocusGuard/}}}\\[0.8cm]
+
+  \begin{minipage}[t]{0.46\textwidth}
+    \raggedright
+    \textbf{\large Submitted To:}\\[5pt]
+    \rule{0.92\textwidth}{0.5pt}\\[6pt]
+    {\large\bfseries Prof. Dr. Boshir Ahmed}\\[3pt]
+    Professor\\
+    Department of Computer Science \& Engineering\\
+    Rajshahi University of Engineering \& Technology (RUET)
+  \end{minipage}
+  \hfill
+  \begin{minipage}[t]{0.50\textwidth}
+    \raggedright
+    \textbf{\large Submitted By:}\\[5pt]
+    \rule{0.96\textwidth}{0.5pt}\\[6pt]
+    {\bfseries Roll No.: \texttt{2203027}}\\
+    {\small\textit{Modules: Android App (Jetpack Compose \& VpnService),}}\\
+    {\small\textit{Windows Client (Rust/Tauri, Win32 \& C\# Agent)}}\\[8pt]
+    {\bfseries Roll No.: \texttt{2203036}}\\
+    {\small\textit{Modules: Frontend \& Backend (Web UI, Go/Chi/WS),}}\\
+    {\small\textit{macOS App (Swift/App Shield), Browser Extension (MV3)}}\\[6pt]
+    3rd Year Even Semester, B.Sc. Engg. in CSE, RUET
+  \end{minipage}
+
+  \vfill
+  \rule{0.55\textwidth}{0.4pt}\\[4pt]
+  {\normalsize\bfseries Department of Computer Science \& Engineering, RUET}\\
+  {\small Academic Session: 3rd Year Even Semester}
+\end{center}
+\end{titlepage}
+
+% ============================================================================
+% FRONT MATTER (ABSTRACT & TABLE OF CONTENTS ONLY — NO DECLARATION/ACK)
+% ============================================================================
+\pagenumbering{roman}
+
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+
+Conventional digital-wellbeing utilities operate as isolated, single-device passive timers that fail under two real-world conditions: \textit{cross-device attention migration} (switching from a restricted laptop browser to a smartphone or desktop application) and \textit{trivial client-side bypass} (reloading tabs during asynchronous JavaScript checks, toggling Wi-Fi offline, or restarting the device). This report presents the design, full-stack implementation, production hardening, live interactive simulation, and empirical evaluation of \textbf{FocusGuard (v3.0)}, a distributed, consent-based cross-platform attention governance and remote multi-device control platform developed for \textbf{CSE-3200 (Software Development Project II)}.
+
+FocusGuard unifies six cooperating subsystems around a high-concurrency Go (\texttt{chi/v5} + \texttt{gorilla/websocket}) cloud backend backed by dual-engine persistence (PostgreSQL 16 for clustered deployments and embedded \texttt{modernc.org/sqlite} in Write-Ahead Logging mode for zero-dependency local operation): (1) a single-origin Node.js HTTP/WebSocket reverse proxy and 6-module \textbf{Web Command Center}; (2) a \textbf{Host Desktop Application Controller} capable of discovering running processes, hiding/quitting distracting applications, muting audio, and enforcing 24/7 native application shields with immutable core-process guardrails; (3) a \textbf{Remote Multi-Device Fleet Control Engine} enabling an account owner to pair family, classroom, or team nodes via 6-character SHA-256 hashed codes (\texttt{FG-XXXXXX}) and dispatch real-time remote lockdowns, live banner nudges, study URLs, and interactive \texttt{+15m} time-extension approvals; (4) a \textbf{Manifest V3 Browser Extension} compiling policies into 0\,ms browser-native \texttt{declarativeNetRequest} (DNR) rules with Public Suffix List (PSL) domain normalization; (5) an \textbf{Android Native Application} in Kotlin/Jetpack Compose combining \texttt{UsageStatsManager} midnight session partitioning with a local \texttt{VpnService} TUN interface returning \texttt{RFC 1035 RCODE=3 (NXDOMAIN)} responses for blocked domains; and (6) a \textbf{Windows Native Desktop Client} built with Rust/Tauri and C\# leveraging Win32 foreground inspection (\texttt{GetForegroundWindow}, \texttt{GetLastInputInfo}) and \texttt{DPAPI} credential protection. To facilitate live academic evaluation without multi-device hardware provisioning, we also built and deployed an interactive \textbf{Multi-Device Live Simulator} at \href{https://rofazhasan.github.io/FocusGuard/}{\texttt{https://rofazhasan.github.io/FocusGuard/}}.
+
+Across 14 Go backend test packages, 7 shared domain packages, MV3 DNR/PSL unit tests, native macOS/Android proofs, a 7-stage live end-to-end verification suite, and 5 automated simulator viva scenarios, FocusGuard achieves a \textbf{100\% automated test pass rate} with sub-10\,ms subsystem latencies. Finally, we present a transparent post-mortem of six critical integration failures discovered and resolved during development alongside five inherent operating-system sandbox limitations (such as DNS-over-HTTPS bypass on port 443 and Windows EV kernel signing barriers) and their root causes.
+
+\vspace{0.4cm}
+\setcounter{tocdepth}{1}
+\tableofcontents
+
+\clearpage
+\pagenumbering{arabic}
+
+% ============================================================================
+% CHAPTER 1: INTRODUCTION & PROBLEM FORMULATION
+% ============================================================================
+\chapter{Introduction and Problem Formulation}
+
+\section{Background and Motivation}
+Modern software engineers, university students, and knowledge workers operate across heterogeneous personal computing fleets---typically combining a primary desktop or laptop workstation (Windows or macOS), multiple Chromium/Firefox browser profiles, and an Android smartphone or tablet. High-engagement entertainment, social media, and gaming platforms optimize variable-reward recommendation feeds to capture human attention across all of these surfaces simultaneously. Existing screen-time blockers suffer from three fundamental engineering flaws:
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
+  \item \textbf{Siloed Per-Device Counters}: A 30-minute daily allowance configured on a browser extension does not synchronize with the user's smartphone or native desktop apps; exhausting \texttt{youtube.com} on Chrome simply shifts consumption to Android YouTube or another workstation.
+  \item \textbf{Network-Dependent Fragility}: Cloud-polled blockers fail open when Wi-Fi disconnects, when a Manifest V3 service worker sleeps after 30\,s, or when duplicate HTTP retries inflate cumulative usage totals.
+  \item \textbf{Lack of Consent-Based Fleet \& Application Governance}: Parents, study-group leads, and laboratory coordinators lack a unified, privacy-preserving console to control distracting local desktop applications and remotely govern enrolled companion devices (lockdown, live nudges, study URL dispatch, and structured time-extension requests).
+\end{enumerate}
+
+\section{Problem Statement and System Objectives}
+The objective of \textbf{CSE-3200} was to engineer \textbf{FocusGuard} from initial prototype to a production-grade, local-first distributed platform satisfying five strict invariants: (i) \textbf{Shared Cross-Device Attention Budgets} aggregated idempotently under a single monotonic policy version (\texttt{X-Policy-Version}); (ii) \textbf{Multi-Layer Defense-in-Depth Enforcement} compiling policies simultaneously into browser DNR rules, OS app shields, and Android \texttt{VpnService} DNS sinkhole packets; (iii) \textbf{Host App \& Remote Multi-Device Control} with cryptographic authorization and immutable audit logging; (iv) \textbf{100\% Offline Enforcement Continuity} via cached policies (\texttt{SQLite WAL}, \texttt{Room}, \texttt{chrome.storage.local}); and (v) \textbf{Privacy-Preserving Domain-Only Telemetry} stripping URL paths, query strings, titles, and cookies at the edge.
+
+\section{Team Responsibility and Module Ownership}
+The project was engineered by a two-member CSE-3200 team with strict subsystem ownership and shared API/WebSocket contracts (Table~\ref{tab:team_matrix}, ordered by ascending student roll).
+
+\begin{table}[htbp]
+\centering
+\caption{CSE-3200 Team Responsibility Matrix and Subsystem Allocation (Ascending Roll Order)}
+\label{tab:team_matrix}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}l l Y@{}}
+\toprule
+\textbf{Student Roll} & \textbf{Primary Track} & \textbf{Engineered Subsystems \& Key Deliverables} \\
+\midrule
+\textbf{\texttt{2203027}} & \textbf{Android App \& Windows Client} &
+\begin{itemize}[leftmargin=1.1em,nosep,after=\strut]
+  \item Android Native Application (\texttt{apps/android} Kotlin, Jetpack Compose \texttt{DashboardScreen}, \texttt{AttentionBudgetRingCard}, \texttt{FocusVpnService} RFC 1035 DNS sinkhole, \texttt{BootReceiver}).
+  \item Windows Native Desktop Client (\texttt{apps/windows} Rust/Tauri IPC, Win32 foreground/idle WinAPI adapters, \texttt{DPAPI} credential storage, SQLite WAL checkpoints, C\# \texttt{FocusGuard.Windows} agent).
+  \item Mobile/Desktop offline enforcement continuity, cross-midnight \texttt{UsageStatsManager} partitioning, and native client telemetry sync.
+\end{itemize} \\
+\midrule
+\textbf{\texttt{2203036}} & \textbf{Frontend, Backend, macOS \& Extension} &
+\begin{itemize}[leftmargin=1.1em,nosep,after=\strut]
+  \item Go 1.22+ Cloud Backend (\texttt{backend/cmd/server}, \texttt{chi/v5} router, dual \texttt{PostgreSQL 16} / \texttt{SQLite WAL} persistence, \texttt{Argon2id} + JWT rotation, WebSocket Hub, Pairing \& Remote Command Engine).
+  \item Production Web Command Center v3.0 (\texttt{apps/web/index.html}, \texttt{app.js}, \texttt{style.css}), Managed Companion Portal (\texttt{companion.html}), and single-origin Node.js HTTP/WS Reverse Proxy (\texttt{server.js}).
+  \item macOS Native Application \& Host App Shield (\texttt{apps/macos} Swift \texttt{FocusGuardCore}, \texttt{ManagedSettings} Proof A, AppleEvents \texttt{internal/appcontrol} with \texttt{403} protected-app guardrails).
+  \item Chrome/Firefox Manifest V3 Browser Extension (\texttt{apps/extension}): PSL-aware \texttt{DomainMatcher}, \texttt{DNRPolicyCompiler}, 60\,s idle \texttt{SessionTracker}, Popup \& Block UI.
+\end{itemize} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================================
+% CHAPTER 2: SYSTEM ARCHITECTURE & DISTRIBUTED DESIGN
+% ============================================================================
+\chapter{System Architecture and Distributed Design}
+
+\section{Multi-Layer Defense-in-Depth Topology}
+FocusGuard separates \textit{control-plane policy governance} from \textit{data-plane local enforcement}. Rather than routing traffic through a cloud proxy---which introduces latency, single points of failure, and privacy risks---the Go backend acts strictly as a versioned state coordinator and real-time WebSocket signaling hub, while each enrolled client compiles synchronized policies into native enforcement primitives locally (Listing~\ref{lst:arch_ascii}).
+
+\begin{lstlisting}[numbers=none,xleftmargin=4pt,caption={Architectural Topology of FocusGuard Production v3.0},label={lst:arch_ascii}]
+          +---------------------------------------------------------+
+          |   WEB COMMAND CENTER & SINGLE-ORIGIN PROXY (:3001)      |
+          |   HTTP Proxy (/api/v1/*) + TCP Upgrade Tunnel (/ws)     |
+          +----------------------------+----------------------------+
+                                       |
+                                       v
+          +---------------------------------------------------------+
+          |         FOCUSGUARD GO CLOUD BACKEND (:8080)             |
+          |  Auth (Argon2id/JWT) | Policy Engine | AppController    |
+          |  Pairing (Ed25519)   | RemoteCmds    | WebSocket Hub    |
+          |       Persistence: PostgreSQL 16 / SQLite WAL           |
+          +-------+--------------------+--------------------+-------+
+                  |     WSS Broadcast & Delta Sync          |
+      +-----------+                    |                    +-----------+
+      v                                v                                v
++------------------+        +---------------------+        +------------------+
+|   ANDROID NODE   |        |  BROWSER EXTENSION  |        | WINDOWS / MACOS  |
+|  Jetpack Compose |        |  Manifest V3 + PSL  |        | Win32 / Tauri    |
+|  UsageStatsMgr   |        |  Native DNR Rules   |        | AppleEvents      |
+|  VpnService TUN  |        |  60s Idle Tracker   |        | DPAPI / SQLite   |
++------------------+        +---------------------+        +------------------+
+\end{lstlisting}
+
+\section{Single-Origin Reverse Proxy and LAN Mobility}
+A key production upgrade in v3.0 is the zero-dependency HTTP and TCP WebSocket Upgrade reverse proxy in \texttt{apps/web/server.js}. All browser requests to \texttt{/api/v1/*} and \texttt{/ws} on port \texttt{3001} are tunneled to \texttt{127.0.0.1:8080} (or \texttt{backend:8080} under Docker Compose). This eliminates CORS preflight overhead, enforces strict path-traversal containment (\texttt{path.resolve} prefix checks), injects OWASP headers (\texttt{X-Content-Type-Options: nosniff}, \texttt{X-Frame-Options: SAMEORIGIN}, \texttt{Referrer-Policy}), and allows external phones and laptops on Wi-Fi LAN to pair via \texttt{http://<LAN-IP>:3001/companion.html} without hardcoded \texttt{localhost} failures.
+
+\section{Relational Database Schema and Cryptographic Protocol}
+The persistence layer (\texttt{backend/pkg/database/db.go}) automatically provisions 15 normalized relational tables across both PostgreSQL 16 and pure-Go embedded SQLite (\texttt{PRAGMA journal\_mode=WAL; busy\_timeout=5000;}) as summarized in Table~\ref{tab:db_schema}. Security is enforced through three cryptographic primitives:
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
+  \item \textbf{Argon2id Password Hashing}: Passwords in \texttt{internal/auth/service.go} use memory-hard \texttt{Argon2id} ($m=64\text{\,MiB}, t=1, p=4$, 16-byte random salt) with \texttt{subtle.ConstantTimeCompare}.
+  \item \textbf{Refresh Token Rotation}: Refresh tokens are stored exclusively as SHA-256 digests in \texttt{user\_sessions}; each \texttt{/api/v1/auth/refresh} atomically revokes the consumed token and issues a new pair.
+  \item \textbf{Two-Phase Human-Approved Pairing}: Owners generate a 6-character unambiguous code (\texttt{FG-XXXXXX}, 32-symbol alphabet excluding \texttt{0/O/1/I}); only \texttt{SHA256(normalize(code))} is stored. When a candidate device submits its \texttt{Ed25519} public key, the session enters \texttt{PENDING\_APPROVAL} and broadcasts \texttt{PAIRING\_REQUEST\_RECEIVED} over WebSocket until explicitly approved.
+\end{enumerate}
+
+\begin{table}[htbp]
+\centering
+\caption{Core Relational Schema Provisioned in PostgreSQL 16 and Embedded SQLite WAL}
+\label{tab:db_schema}
+\scriptsize
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}l Y@{}}
+\toprule
+\textbf{Table Name} & \textbf{Primary Key, Foreign Keys \& Architectural Responsibility} \\
+\midrule
+\texttt{users} / \texttt{user\_sessions} & User credentials (\texttt{Argon2id}) and SHA-256 hashed refresh token rotation/revocation records. \\
+\texttt{devices} & \texttt{id (PK)}, \texttt{user\_id (FK)}, \texttt{platform}, \texttt{group\_name}, \texttt{active\_target}, \texttt{protection\_state}, \texttt{policy\_version}, \texttt{last\_seen\_at}, \texttt{revoked\_at}. \\
+\texttt{pairing\_sessions} & \texttt{code\_hash} (SHA-256 of \texttt{FG-XXXXXX}), 5-min TTL, state machine \texttt{CREATED $\to$ PENDING\_APPROVAL $\to$ APPROVED $\to$ CONSUMED}. \\
+\texttt{device\_public\_identities} & \texttt{device\_id (UNIQUE FK)}, \texttt{public\_key} (\texttt{Ed25519} PEM), \texttt{key\_algorithm}. \\
+\texttt{device\_credentials} & \texttt{device\_id (FK)}, \texttt{credential\_version}, 30-day TTL, instant revocation flag. \\
+\texttt{policies} / \texttt{policy\_targets} & \texttt{limit\_seconds} (\texttt{0}=24/7 block), \texttt{enforcement\_mode} (\texttt{BLOCK/WARN/ALLOW}), monotonic \texttt{version}; targets (\texttt{WEBSITE/APP/CATEGORY}). \\
+\texttt{policy\_assignments} & Composite PK \texttt{(policy\_id, device\_id)} scoping rules to specific controlled devices. \\
+\texttt{usage\_aggregates} & \texttt{UNIQUE(user\_id, device\_id, target\_value, date)}, cumulative \texttt{total\_duration\_seconds}. \\
+\texttt{processed\_usage\_deltas} & \texttt{id (PK)} per-delta UUID deduplication table preventing retry double-counting. \\
+\texttt{sync\_idempotency\_records} & \texttt{idempotency\_key (PK)}, cached JSON response envelope for safe HTTP replay. \\
+\texttt{remote\_commands} & \texttt{device\_id (FK)}, \texttt{command\_type}, JSON \texttt{payload}, TTL, execution status (\texttt{DISPATCHED/SUCCEEDED}). \\
+\texttt{time\_extension\_requests} & \texttt{user\_id (FK)}, \texttt{device\_id}, \texttt{target\_value}, \texttt{requested\_minutes}, \texttt{PENDING/APPROVED/DENIED}. \\
+\texttt{audit\_logs} & Immutable security trail recording actor, action, resource, request ID, and UTC timestamp. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================================
+% CHAPTER 3: CORE SUBSYSTEM IMPLEMENTATION & REAL SCREENSHOTS
+% ============================================================================
+\chapter{Core Subsystem Implementation and Live Visual Walkthrough}
+
+\section{Cloud Backend: Idempotent Sync and Attention Governance Score}
+\textit{Primary Owner: Roll \texttt{2203036} (Go Backend, Dual DB, WebSocket Hub)}
+
+When mobile or browser clients experience flaky Wi-Fi, naive HTTP retries cause additive SQL updates to multiply reported screen time. In \texttt{backend/internal/usage/handler.go}, every batch sync is guarded inside an ACID transaction by batch-level \texttt{X-Idempotency-Key} caching and per-delta UUID insertion into \texttt{processed\_usage\_deltas} (Listing~\ref{lst:idempotent_sync}).
+
+\begin{lstlisting}[language=Go,caption={Atomic Per-Delta Deduplication in \texttt{backend/internal/usage/handler.go}},label={lst:idempotent_sync}]
+insertDeltaQ := `INSERT INTO processed_usage_deltas
+                 (id, device_id, target_value, date, duration_seconds)
+                 VALUES ($1, $2, $3, $4, $5)`
+_, err = tx.ExecContext(r.Context(), insertDeltaQ,
+    deltaID, req.DeviceID.String(), delta.TargetValue, dateVal, delta.DurationSeconds)
+if err != nil {
+    logger.Info("Skipping already processed usage delta", "deltaID", deltaID)
+    continue
+}
+\end{lstlisting}
+
+To avoid opaque black-box scoring, \texttt{backend/internal/analytics/handler.go} computes a deterministic Attention Governance Score $S \in [0, 100]$:
+\begin{equation}
+  S = \min\!\Big(100,\; \max\!\big(0,\; P_{\text{focus}} + P_{\text{adherence}} - D_{\text{distract}} + P_{\text{shield}}\big)\Big)
+\end{equation}
+where $P_{\text{focus}} = \min(40, \lfloor \frac{M_{\text{focus}}}{60} \times 40 \rfloor)$ rewards completed Deep Work minutes, $P_{\text{adherence}} = \max(0, 30 - 2 \cdot \max(0, M_{\text{distract}} - B_{\text{cap}}))$ rewards staying within the daily distraction cap $B_{\text{cap}}$, $D_{\text{distract}} = \min(20, 5 \cdot \lfloor M_{\text{distract}}/15 \rfloor)$ penalizes distraction blocks, and $P_{\text{shield}} = \min(10, 2 \cdot N_{\text{blocked}})$ credits active enforcement shields.
+
+\section{Web Command Center v3.0 and Fleet Focus Lockdown}
+\textit{Primary Owner: Roll \texttt{2203036} (Frontend UI/UX, Web Proxy \& Backend API)}
+
+Figure~\ref{fig:web_overview_lockdown} presents real captures of the production \textbf{Web Command Center} running at \texttt{http://localhost:3001}. It implements an 8-point spatial grid, \texttt{Cmd+K} quick palette, dark/light theme engine, \texttt{Argon2id} account switcher, Smart Policy Insights, and live WebSocket telemetry. Starting a focus session (\texttt{POST /api/v1/focus/start}) broadcasts \texttt{FOCUS\_STARTED} fleet-wide, transitioning all clients into crimson \textbf{Active Lockdown} using timestamp-derived remaining duration ($\texttt{endsAt} - \texttt{Date.now()}$) immune to tab sleep drift.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig01_dashboard_overview.png}
+    \caption{Live Analytics Overview (\texttt{4/6 Nodes Active})}
+    \label{fig:dashboard_overview}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig02_active_focus_lockdown.png}
+    \caption{Active Deep Work Lockdown (\texttt{44:59} remaining)}
+    \label{fig:active_lockdown}
+  \end{subfigure}
+  \caption[Web Command Center v3.0 Overview and Active Focus Lockdown]{Real screenshots of the live FocusGuard Web Command Center (\texttt{http://localhost:3001}): (a) Fleet Health, Deep Work presets, KPI cards, and Smart Policy Insights; (b) active fleet-wide lockdown triggering priority-200 browser DNR shields.}
+  \label{fig:web_overview_lockdown}
+\end{figure}
+
+\section{Controlling Host Applications and Remote Multi-Device Fleets}
+\textit{Primary Owner: Roll \texttt{2203036} (macOS App Shield, \texttt{appcontrol}, Command Hub \& Companion) with Native Client Integration by Roll \texttt{2203027}}
+
+FocusGuard directly governs both local workstation applications and remote enrolled devices:
+\begin{itemize}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
+  \item \textbf{Host Desktop App Controller (Figure~\ref{fig:app_controller})}: \texttt{backend/internal/appcontrol/handler.go} discovers visible host processes (\texttt{WhatsApp}, \texttt{Goodnotes}, \texttt{Discord}, \texttt{Finder}, \texttt{Chrome}), tracks foreground usage, and exposes \texttt{HIDE\_APP}, \texttt{QUIT\_APP}, \texttt{LAUNCH\_APP}, \texttt{MUTE\_AUDIO}, and 24/7 native shielding. An immutable server-side denylist (\texttt{protectedHostApps}) returns \texttt{HTTP 403 Forbidden} on core OS/IDE processes (\texttt{Finder}, \texttt{Terminal}, \texttt{VS Code}, \texttt{Cursor}, \texttt{Xcode}) so a controller can never brick the host.
+  \item \textbf{Remote Fleet Console (Figure~\ref{fig:fleet_control})}: Displays every enrolled node across Android, Windows 11, macOS, and Chrome Extension with live \texttt{Active Now} foreground telemetry, 1-click \texttt{Lockdown}\allowbreak/\texttt{Unlock}\allowbreak/\texttt{Nudge}\allowbreak/\texttt{URL}\allowbreak/\texttt{Revoke} controls, and live command acknowledgements (\texttt{DISPATCHED $\to$ SUCCEEDED}).
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig03_app_controller.png}
+    \caption{Module 2: Host Desktop App Controller (\texttt{Finder [CORE PROTECTED]})}
+    \label{fig:app_controller}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig04_fleet_remote_control.png}
+    \caption{Module 3: Multi-Platform Remote Fleet Control Console}
+    \label{fig:fleet_control}
+  \end{subfigure}
+  \caption[Host Desktop App Controller and Remote Fleet Control Console]{Real screenshots of FocusGuard's ``Control Others'' modules: (a) local process discovery with immutable \texttt{403} core-process guardrails; (b) cross-platform remote fleet console with live foreground tracking and remote lockdown dispatch.}
+  \label{fig:control_modules}
+\end{figure}
+
+Figure~\ref{fig:pairing_companion} demonstrates the live two-phase pairing handshake (\texttt{FG-NGTDNU}) receiving an incoming \texttt{PAIRING\_REQUEST\_RECEIVED} prompt from \texttt{Rofaz's Lab Laptop (WINDOWS)}, alongside both live states of the \textbf{Managed Companion Mobile Client} (\texttt{/companion.html}): normal \texttt{LIVE SYNC} operation with a controller banner message and full-screen \textbf{Remote Lockdown} featuring \textbf{``Ask Controller for +15 Minutes''} (\texttt{POST /api/v1/requests/extension}).
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.46\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig05_pairing_qr_approval.png}
+    \caption{Cryptographic Pairing QR \& Live Approval}
+    \label{fig:pairing_modal}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.25\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig09_companion_paired_mobile.png}
+    \caption{Companion Live Sync}
+    \label{fig:companion_paired}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.25\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig10_companion_remote_lockdown.png}
+    \caption{Remote Lockdown}
+    \label{fig:companion_lockdown}
+  \end{subfigure}
+  \caption[Cryptographic Pairing Handshake and Managed Companion Mobile Portal]{Real screenshots of (a) the SHA-256 pairing modal (\texttt{FG-NGTDNU}) with inline owner approval, (b) paired companion receiving a live WebSocket controller nudge, and (c) instant remote lockdown with \texttt{+15m} extension request.}
+  \label{fig:pairing_companion}
+\end{figure}
+
+\section{Policy Governance, Diagnostics Self-Test, and Audit Log}
+Figure~\ref{fig:governance_diag} shows Modules 4, 5, and 6: multi-target policy creation (supporting \texttt{0}-minute 24/7 strict blocks and per-device scoping) with the deterministic \textbf{Policy Inspector}, the \textbf{5-Point Protection Diagnostics Self-Test} (\texttt{5 / 5 PASS}) with sanitized JSON/CSV exports, and the \textbf{Immutable Security Audit Log} recording logins, pairing events, and remote dispatches.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig06_policy_governance.png}
+    \caption{Module 4: Policy Governance \& Policy Inspector}
+    \label{fig:policy_governance}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig07_diagnostics_privacy.png}
+    \caption{Module 5: 5-Point Diagnostics Self-Test (\texttt{5/5 PASS})}
+    \label{fig:diagnostics_privacy}
+  \end{subfigure}
+  \vspace{4pt}
+  \begin{subfigure}[b]{0.68\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig08_security_audit_log.png}
+    \caption{Module 6: Immutable Security \& Enforcement Audit Log}
+    \label{fig:audit_log}
+  \end{subfigure}
+  \caption[Policy Governance, 5-Point Diagnostics, and Security Audit Log]{Real screenshots of Modules 4--6 verifying deterministic policy evaluation, sub-10\,ms protection self-tests, and immutable audit trails.}
+  \label{fig:governance_diag}
+\end{figure}
+
+\section{Android App, Browser Extension MV3, and Windows Client}
+
+\subsection{Android Native Application (\texttt{Roll: 2203027})}
+The native Android subsystem combines the full interactive Kotlin/Jetpack Compose Material 3 client integrated into \texttt{apps/android-app} (\texttt{com.focusguard.app}) with the local TUN DNS sinkhole reference engine in \texttt{apps/android}. \texttt{MainActivity.kt}, \texttt{FocusScreen.kt}, \texttt{AppsScreen.kt}, \texttt{ScheduleScreen.kt}, \texttt{StatsScreen.kt}, and \texttt{SettingsScreen.kt} deliver configurable timed/custom focus sessions, strict non-pausable mode, weekly schedules, 7-day analytics, and an interactive backend pairing flow via \texttt{FocusBackendClient.kt}. \texttt{FocusGuardAccessibilityService.kt} monitors foreground transitions (\texttt{TYPE\_WINDOW\_STATE\_CHANGED}) and covers distracting applications with a non-dismissible \texttt{TYPE\_ACCESSIBILITY\_OVERLAY} offering direct \texttt{Ask Controller (+15m)} requests over \texttt{POST /api/v1/requests/extension}, while \texttt{apps/android}'s \texttt{FocusVpnService.kt} and \texttt{BootReceiver.kt} provide RFC 1035 \texttt{RCODE=3 (NXDOMAIN)} local TUN filtering and boot persistence. All screens below were captured directly from the compiled APK (\texttt{app-debug.apk}) running live on the Android 15 (API 35) Pixel 8 ARM64 emulator paired to the Go backend.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.30\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_focus_session.png}
+    \caption{Active Focus Ring (\texttt{24:59})}
+    \label{fig:android_focus}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.30\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_block_overlay.png}
+    \caption{Accessibility Block Overlay}
+    \label{fig:android_overlay}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.30\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_remote_lockdown.png}
+    \caption{Remote Controller Lockdown}
+    \label{fig:android_lock}
+  \end{subfigure}
+  \caption[FocusGuard Android App (Pixel 8 API 35): Active Session, Accessibility Block Overlay, and Remote Lockdown]{Real \texttt{adb screencap} screenshots on Pixel 8 Android 15: (a) live 25\,m focus timer with Fleet Sync status and daily counters; (b) real-time \texttt{FocusGuardAccessibilityService} overlay intercepting \texttt{WebView Shell} with \texttt{Go home} and \texttt{Ask Controller (+15m)}; (c) backend-dispatched \texttt{LOCKDOWN\_DEVICE} banner.}
+  \label{fig:android_app}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.235\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_settings_sync.png}
+    \caption{Fleet Pairing \& Sync}
+    \label{fig:android_settings}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.235\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_apps.png}
+    \caption{Fleet-Synced App Picker}
+    \label{fig:android_apps}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.235\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_schedule.png}
+    \caption{Weekly Schedules}
+    \label{fig:android_schedule}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.235\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/real_android_stats.png}
+    \caption{Usage \& Block Stats}
+    \label{fig:android_stats}
+  \end{subfigure}
+  \caption[FocusGuard Android App Management Tabs on Pixel 8 Android 15]{Real Pixel 8 emulator screenshots of Android management views: (a) live paired state (\texttt{Policy v1}, \texttt{11 synced targets}); (b) \texttt{AppsScreen} marking fleet-enforced targets; (c) recurring Study schedule window; (d) 7-day chart and blocked-app counts after live interception.}
+  \label{fig:android_modules}
+\end{figure}
+
+\subsection{Windows Native Client (\texttt{Roll: 2203027}) \& Manifest V3 Browser Extension (\texttt{Roll: 2203036})}
+In \texttt{apps/extension}, policies compile into Chromium/Firefox native \texttt{declarativeNetRequest} (DNR) rules with FNV-1a hashed IDs and Public Suffix List normalization (\texttt{.ac.bd}, \texttt{.co.uk}, \texttt{.github.io}), eliminating substring false positives such as \texttt{youtube.com.evil.com}. On Windows (\texttt{apps/windows} Rust/Tauri + C\# agent), Win32 adapters call \texttt{GetForegroundWindow()}, pause sampling via \texttt{GetLastInputInfo()} after 60\,s idle, encrypt tokens with \texttt{DPAPI} (\texttt{CryptProtectData}), and write 1-second SQLite WAL checkpoints (\texttt{last\_checkpoint\_at}) to prevent crash-downtime budget inflation. Figure~\ref{fig:ext_and_win} displays both clients in action.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.22\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig12_extension_popup.png}
+    \caption{MV3 Popup UI}
+    \label{fig:ext_popup}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.37\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig13_extension_block_screen.png}
+    \caption{DNR Block Screen (\texttt{+15m})}
+    \label{fig:ext_block}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.38\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig11_windows_client.png}
+    \caption{Windows Native Desktop Client}
+    \label{fig:windows_client}
+  \end{subfigure}
+  \caption[Manifest V3 Browser Extension and Windows Native Desktop Client]{Real screenshots of (a) the MV3 Extension Popup showing per-domain budget usage, (b) the native DNR redirect screen with \texttt{Ask Controller +15m}, and (c) the Windows 11 Tauri Client tracking \texttt{discord.exe} (\texttt{PID: 4028}).}
+  \label{fig:ext_and_win}
+\end{figure}
+
+\section{Deployed Interactive Multi-Device Live Simulator}
+\textit{Joint Deliverable: Roll \texttt{2203027} \& Roll \texttt{2203036} --- Hosted at \href{https://rofazhasan.github.io/FocusGuard/}{\texttt{https://rofazhasan.github.io/FocusGuard/}}}
+
+To enable instant, reproducible live evaluation during CSE-3200 viva demonstrations without provisioning simultaneous Windows, Android, and server hardware, we engineered a zero-backend deterministic \textbf{Multi-Device Live Simulator} (\texttt{apps/simulator/}) deployed publicly on GitHub Pages (Figure~\ref{fig:sim_overview}). All four surfaces (Owner Command Center, Android Compose + \texttt{FocusVpnService}, Windows 11 Win32 Agent, and Chrome MV3 PSL/DNR) execute a shared state machine mirroring the production Go policy engine, WebSocket hub, offline FIFO queue, and UUID idempotency ledger, complete with five 1-click guided viva scenarios (\textit{Shared Budget Exhaustion}, \textit{Pairing \& Remote Lockdown}, \textit{Offline Queue \& Idempotent Retry}, \textit{+15m Extension Approval}, and \textit{Failure Modes \& Guardrails}).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig15_simulator_overview.png}
+  \caption[Deployed FocusGuard Multi-Device Live Simulator]{Live screenshot of the deployed Interactive Multi-Device Simulator (\href{https://rofazhasan.github.io/FocusGuard/}{\texttt{rofazhasan.github.io/FocusGuard}}) demonstrating synchronized real-time telemetry across Owner Web, Android Compose, Windows 11 Agent, Chrome MV3 DNR, Live WebSocket Topology, Event Bus Stream, and UUID Idempotency Inspector.}
+  \label{fig:sim_overview}
+\end{figure}
+
+% ============================================================================
+% CHAPTER 4: EXPERIMENTAL VERIFICATION & PERFORMANCE EVALUATION
+% ============================================================================
+\chapter{Experimental Verification and Performance Evaluation}
+
+\section{Automated Test Suites and Verification Results}
+FocusGuard is verified through seven automated harnesses plus live Android 15 AVD end-to-end execution on macOS (\texttt{darwin/arm64}, Go \texttt{1.26.5}, Node.js \texttt{v24.16.0}, Apple Swift \texttt{6.3.3}, AGP \texttt{9.4.0}), achieving a \textbf{100\% pass rate} (Table~\ref{tab:test_matrix}).
+
+\begin{table}[htbp]
+\centering
+\caption{Automated Verification Matrix Across All FocusGuard Suites}
+\label{tab:test_matrix}
+\scriptsize
+\renewcommand{\arraystretch}{1.10}
+\begin{tabularx}{\textwidth}{@{}p{2.9cm} p{3.5cm} c Y@{}}
+\toprule
+\textbf{Test Suite} & \textbf{Execution Target} & \textbf{Result} & \textbf{Verified Invariants \& Coverage} \\
+\midrule
+Go Cloud Backend & \texttt{go test ./...} (14 pkgs) & \textbf{PASS} & \texttt{Argon2id}, JWT rotation, rate limiters, \texttt{appcontrol} 403 guardrails, pairing hashes, idempotent usage sync, interval union, WS hub concurrency. \\
+Shared Core Packages & \texttt{test\_all\_packages.js} & \textbf{PASS} & PSL \texttt{domain-engine}, \texttt{crypto}, \texttt{policy-core} precedence, \texttt{event-model}, \texttt{device-model}, \texttt{protocol}, \texttt{validation}. \\
+MV3 Extension & \texttt{test\_extension.js} & \textbf{PASS} & Multi-level TLD PSL matching, 60\,s idle \texttt{SessionTracker}, collision-free \texttt{DNRPolicyCompiler}, atomic policy rollback. \\
+Native Proof A (macOS) & \texttt{ProofAMacOS\allowbreak Enforcement.swift} & \textbf{PASS} & \texttt{CLOCK\_MONOTONIC\_RAW} anti-tamper drift check, subdomain shield matching, \texttt{ManagedSettings} shield activation at $>30\text{\,s}$. \\
+Native Proof B (Android) & \texttt{proof\_b\_android\_\allowbreak enforcement.go} & \textbf{PASS} & Cross-midnight 20\,m splitter (23:50$\to$00:10), raw UDP DNS \texttt{m.youtube.com} $\to$ 31-byte \texttt{RCODE=3 NXDOMAIN}, allowlist forward. \\
+Android App JVM + AVD & \texttt{gradlew testDebug\allowbreak UnitTest} (37/37) & \textbf{PASS} & \texttt{FocusLogicTest} (18), \texttt{ScheduleLogicTest} (15), \texttt{BackendSyncTest} (3), \texttt{ExampleUnitTest} (1), plus live API 35 pairing, sync \& overlay block. \\
+Live 7-Stage E2E & \texttt{:3001} Proxy $\leftrightarrow$ \texttt{:8080} & \textbf{PASS} & OWASP headers, Companion portal, JWT login, host app discovery + Finder 403 block, 0\,s strict block + explainer, pairing + remote ack, \texttt{+15m} approval. \\
+Simulator CDP Suite & \texttt{capture\_simulator.js} & \textbf{PASS} & All 5 guided viva scenarios end-to-end in headless Chrome with 0 console/runtime errors, verified dedup=1 and cross-device lockdown convergence. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Measured Subsystem Latency and Resource Footprint}
+Table~\ref{tab:perf_metrics} compares measured latencies and resource usage against the project's performance budgets (\texttt{docs/PERFORMANCE\_BUDGET.md}).
+
+\begin{table}[htbp]
+\centering
+\caption{Measured Subsystem Latencies and Runtime Resource Footprint}
+\label{tab:perf_metrics}
+\scriptsize
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}l r r c Y@{}}
+\toprule
+\textbf{Subsystem / Operation} & \textbf{Budget} & \textbf{Measured} & \textbf{Status} & \textbf{Measurement Methodology} \\
+\midrule
+Browser DNR Request Filter & $< 5\text{\,ms}$ & \textbf{0--2\,ms} & Nominal & Native C++ Chromium \texttt{declarativeNetRequest} match (zero per-request JS overhead). \\
+Android VPN DNS Sinkhole & $< 10\text{\,ms}$ & \textbf{4\,ms} & Nominal & Local TUN buffer read + domain trie lookup + RFC 1035 \texttt{NXDOMAIN} synthesis. \\
+UsageStats \& Clock Normalizer & $< 10\text{\,ms}$ & \textbf{3\,ms} & Nominal & Monotonic elapsed delta computation \& midnight boundary partitioning. \\
+WebSocket Policy Broadcast & $< 50\text{\,ms}$ & \textbf{8\,ms} & Nominal & Go Hub channel fan-out from \texttt{POST /policies} to connected sockets. \\
+Offline Local Cache Lookup & $< 5\text{\,ms}$ & \textbf{1\,ms} & Nominal & In-memory policy array + \texttt{chrome.storage.local} / SQLite WAL local read. \\
+Go Backend Idle Memory / CPU & $< 80\text{\,MB}$ & \textbf{24\,MB / 0.3\%} & Nominal & Compiled static Go binary (\texttt{backend/bin/server}) with 3\,s collector interval. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================================
+% CHAPTER 5: SUCCESSES, FAILURES, ROOT CAUSES & LIMITATIONS
+% ============================================================================
+\chapter{Engineering Successes, Failures, Root Causes, and Limitations}
+
+A core objective of \textbf{CSE-3200} is rigorous engineering introspection. This chapter documents both verified successes and a candid root-cause post-mortem of every failure encountered---distinguishing between \textit{software defects resolved during engineering} and \textit{inherent OS/platform limitations that remain open constraints}.
+
+\section{Summary of Verified Engineering Successes}
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
+  \item \textbf{Zero-JS-Latency Browser Blocking}: Compiling policies into Chrome/Firefox MV3 \texttt{declarative\allowbreak NetRequest} dynamic and session rules eliminated asynchronous tab-reload race conditions.
+  \item \textbf{True Cross-Device Remote Control \& Companion Ecosystem}: Pairing heterogeneous devices via SHA-256 hashed \texttt{FG-XXXXXX} codes and dispatching live lockdowns, banner nudges, URL pushes, and \texttt{+15m} extension approvals operated deterministically over WebSockets.
+  \item \textbf{Safe Workstation App Shielding}: Host process discovery and AppleEvents/Win32 window hiding/termination succeeded safely thanks to immutable server-side denylist guardrails (\texttt{HTTP 403} on protected OS/IDE apps).
+  \item \textbf{Zero-Dependency Dual Persistence \& Live Simulator}: Automatic PostgreSQL 16 $\to$ pure-Go SQLite WAL fallback enabled 1-command local startup (\texttt{make start}), while the deployed GitHub Pages simulator enabled zero-setup multi-device demonstration.
+\end{enumerate}
+
+\section{Engineering Failures Resolved During Development and Root Causes}
+During integration and production auditing, seven real defects surfaced (six backend/web/extension integration bugs plus one Kotlin Compose theme-reference compile error discovered during final Android inspection). Table~\ref{tab:resolved_failures} details each symptom, root cause, and production fix.
+
+\begin{table}[htbp]
+\centering
+\caption{Post-Mortem of Seven Real Engineering Failures Discovered, Root Causes, and Fixes}
+\label{tab:resolved_failures}
+\scriptsize
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}p{2.3cm} Y Y Y@{}}
+\toprule
+\textbf{Failure Case} & \textbf{Observed Failure Symptom} & \textbf{Exact Technical Root Cause} & \textbf{Production Resolution} \\
+\midrule
+\textbf{F1: Split-Origin CORS \& LAN Failure} & Web UI on \texttt{:3001} failed API fetches in strict browsers; external phones on Wi-Fi could not connect. & \texttt{main.go} allowlisted \texttt{:3000/:5173} (omitting \texttt{:3001}); \texttt{app.js} hardcoded \texttt{localhost:8080}, resolving to the phone's loopback on LAN. & Built a single-origin HTTP + WS Upgrade reverse proxy in \texttt{apps/web/server.js} and added \texttt{:3001} + extension origins to CORS. \\
+\addlinespace[2pt]
+\textbf{F2: Retry Usage Double-Counting} & Unstable Wi-Fi caused daily screen time to jump from 15\,m to 45\,m+ within minutes. & \texttt{ON CONFLICT DO UPDATE} added \texttt{EXCLUDED.total} without delta deduplication; HTTP retries re-added identical seconds. & Added \texttt{processed\_usage\_\allowbreak deltas} UUID PK guard and \texttt{sync\_idempotency\_\allowbreak records} inside one SQL transaction. \\
+\addlinespace[2pt]
+\textbf{F3: MV3 Worker Dormancy \& Queue Loss} & Extension stopped reconnecting WS after 30\,s idle; events created mid-upload vanished. & Chromium MV3 kills service workers after 30\,s (destroying \texttt{setTimeout}); \texttt{drainOfflineQueue()} overwrote the full storage array. & Replaced timers with \texttt{chrome.alarms} watchdog + jittered backoff and atomic ID-set filtering (\texttt{!ackSet.has(evt.id)}). \\
+\addlinespace[2pt]
+\textbf{F4: Pairing Handshake Deadlock} & ``Pair Device'' showed static code; extension threw \texttt{ReferenceError}; WS logged SQL error. & UI called \texttt{/pairing/start} (404 vs \texttt{/pairing/sessions}); extension used undeclared \texttt{devName}; \texttt{hub.go} updated missing \texttt{updated\_at}. & Unified routes, fixed \texttt{devName} scope, fixed SQL to \texttt{last\_seen\_at}, and built live \texttt{PAIRING\_REQUEST\_RECEIVED} banner. \\
+\addlinespace[2pt]
+\textbf{F5: 24/7 Block Rejection \& Inspector Bug} & ``Block 24/7'' returned \texttt{HTTP 400}; Policy Inspector flagged \texttt{github.com} as \texttt{RESTRICTED}. & \texttt{CreatePolicy} rejected \texttt{limitSeconds <= 0}; UI sent \texttt{"DOMAIN"} and \texttt{\{target\}} while Go expected \texttt{"WEBSITE"} and \texttt{\{candidateDomain\}}. & Enabled \texttt{limitSeconds == 0} as 24/7 block, normalized \texttt{DOMAIN$\leftrightarrow$WEBSITE}, and unified \texttt{ExplainRequest/Result}. \\
+\addlinespace[2pt]
+\textbf{F6: Productive-Time Score Penalty} & Working 2+ hours in \texttt{github.com} and \texttt{Goodnotes} dropped Attention Score to \texttt{0/100}. & \texttt{GetDailyAnalytics} summed \texttt{totalSec/60} across \textit{all} targets instead of filtering distraction categories (\texttt{isDist == true}). & Partitioned \texttt{distractionSec} separately from productive time in \texttt{analytics/handler.go}. \\
+\addlinespace[2pt]
+\textbf{F7: Compose Color Reference Typo} & Android \texttt{AttentionBudgetRingCard.kt} referenced \texttt{FocusGuardTheme.Danger} instead of \texttt{FocusGuardColors}. & \texttt{FocusGuardTheme} is a \texttt{@Composable} function, not the color-token \texttt{object}; unnoticed without local Android SDK compilation. & Corrected all 12 token references in \texttt{AttentionBudgetRingCard.kt} to \texttt{FocusGuardColors.*} during Android UI audit. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Unresolved Platform Limitations and Architectural Failure Modes}
+Five real-world failure modes remain constrained by host OS kernel security models:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=2pt]
+  \item \textbf{DNS-over-HTTPS (DoH) Bypass on Android \texttt{VpnService}}: When mobile Chrome sends encrypted DoH queries over \texttt{TCP/QUIC :443} instead of \texttt{UDP :53}, \texttt{FocusVpnService} sees opaque TLS ciphertext rather than RFC 1035 DNS headers. Inspecting DoH would require MITM root-CA installation, which Android 7.0+ distrusts and violates FocusGuard's privacy guarantee. \textit{Mitigation}: defense-in-depth with browser DNR and \texttt{UsageStatsManager} app shields.
+  \item \textbf{Unsupervised OS Administrator Self-Tampering}: On personal non-MDM devices, an administrator can force-kill the background agent or disable the Android VPN slot. Consumer OSes prohibit unprivileged apps from becoming unkillable rootkits without \texttt{DeviceOwner} / Apple MDM supervision. \textit{Mitigation}: consent-based design with tamper telemetry (\texttt{/api/v1/health/tamper}) and a 60\,s Browser Extension Watchdog.
+  \item \textbf{Windows Kernel Packet Filtering (WFP) Signing Barrier}: Windows 11 with Secure Boot requires an EV Hardware Code Signing Certificate and Microsoft WHQL attestation to load a WFP kernel callout driver, unavailable for student builds; editing the \texttt{hosts} file triggers UAC/antivirus heuristics. Thus Windows enforces process-level controls (\texttt{WM\_CLOSE}) while browsers enforce DNR.
+  \item \textbf{Apple \texttt{FamilyControls} Entitlement Distribution Gate}: Distributing signed \texttt{.dmg} binaries using Apple's Screen Time API requires organization-level entitlement approval for \texttt{com.apple.developer.\allowbreak family-controls}; local macOS shielding therefore uses AppleEvents (\texttt{System Events}) with explicit Automation consent.
+  \item \textbf{Embedded SQLite Single-Writer Contention Under Burst Load}: In zero-Docker mode (\texttt{SetMaxOpen\allowbreak Conns(1)}), burst flushes exceeding $\sim$500 concurrent devices hit \texttt{SQLITE\_BUSY} once the 5\,s busy timeout expires because SQLite serializes writes at file-lock level. Institutional deployments (>50 devices) must use the provided \texttt{docker compose up} \textbf{PostgreSQL 16} stack (\texttt{SetMaxOpen\allowbreak Conns(25)} MVCC).
+\end{enumerate}
+
+% ============================================================================
+% CHAPTER 6: CONCLUSION & FUTURE WORK
+% ============================================================================
+\chapter{Conclusion and Future Work}
+
+\section{Conclusion}
+In \textbf{CSE-3200 (Software Development Project II)}, we engineered \textbf{FocusGuard} into a verified, production-grade cross-platform attention governance and remote multi-device control ecosystem. By uniting a single-origin reverse proxy, Go/Chi/WebSocket hub, dual PostgreSQL/SQLite WAL persistence, \texttt{Argon2id} + \texttt{Ed25519} security, host desktop app shielding, bidirectional remote device control, Manifest V3 DNR filtering, Android Jetpack Compose + \texttt{VpnService} DNS sinkholing, Windows Win32/Tauri tracking, and a publicly deployed interactive simulator, FocusGuard proves that digital wellbeing and fleet governance can be privacy-preserving, offline-resilient, and transparently auditable. Systematic testing and honest failure analysis resolved seven real integration defects while clearly documenting the OS security boundaries governing real-world deployments.
+
+\section{Future Engineering Roadmap}
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
+  \item \textbf{Android \texttt{DeviceOwner} Classroom Provisioning}: QR-provisioned MDM mode for school tablets so \texttt{FocusVpnService} runs as an always-on locked VPN.
+  \item \textbf{Event-Driven Native Window Hooks}: Replacing fixed-interval polling (3\,s macOS, 1\,s Windows) with \texttt{NSWorkspace.\allowbreak didActivateApplication\allowbreak Notification} and Win32 \texttt{SetWinEventHook(\allowbreak EVENT\_SYSTEM\_FOREGROUND)} to approach zero idle battery draw.
+  \item \textbf{End-to-End Encrypted Telemetry Sync}: Client-side encryption of domain names using user-derived keys so self-hosted database administrators cannot inspect browsing histories.
+\end{enumerate}
+
+% ============================================================================
+% BIBLIOGRAPHY
+% ============================================================================
+\begin{thebibliography}{9}
+\addcontentsline{toc}{chapter}{References}
+\small
+\bibitem{rfc1035} P. Mockapetris, ``Domain Names --- Implementation and Specification,'' \textit{IETF RFC 1035}, Nov. 1987.
+\bibitem{rfc6455} I. Fette and A. Melnikov, ``The WebSocket Protocol,'' \textit{IETF RFC 6455}, Dec. 2011.
+\bibitem{rfc9106} A. Biryukov, D. Dinu, D. Khovratovich, and S. Josefsson, ``Argon2 Memory-Hard Function for Password Hashing,'' \textit{IETF RFC 9106}, Sep. 2021.
+\bibitem{rfc8032} S. Josefsson and I. Liusvaara, ``Edwards-Curve Digital Signature Algorithm (EdDSA),'' \textit{IETF RFC 8032}, Jan. 2017.
+\bibitem{chromednr} Google Chrome Developers, ``\texttt{chrome.declarativeNetRequest} API Reference --- Manifest V3,'' Chromium Docs, 2025.
+\bibitem{androidvpn} Android Open Source Project, ``\texttt{android.net.VpnService} API Specification,'' Android API 35 Docs, 2025.
+\bibitem{applefamily} Apple Developer Documentation, ``\texttt{FamilyControls}, \texttt{ManagedSettings}, and \texttt{DeviceActivity} Frameworks,'' 2025.
+\end{thebibliography}
+
+\end{document}

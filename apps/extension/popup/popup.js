@@ -3,25 +3,49 @@
  */
 
 document.addEventListener('DOMContentLoaded', async () => {
+  let activeDomain = '';
   // Query active tab
   if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs && tabs[0] && tabs[0].url) {
-        try {
-          const url = new URL(tabs[0].url);
-          const domain = url.hostname.replace(/^www\./, '');
-          document.getElementById('current-domain').textContent = domain;
-        } catch (e) {
-          document.getElementById('current-domain').textContent = 'New Tab / Internal';
+    const tabs = await new Promise(resolve => chrome.tabs.query({ active: true, currentWindow: true }, resolve));
+    if (tabs && tabs[0] && tabs[0].url) {
+      try {
+        const url = new URL(tabs[0].url);
+        if (url.protocol === 'http:' || url.protocol === 'https:') {
+          activeDomain = url.hostname.replace(/^www\./, '');
+          document.getElementById('current-domain').textContent = activeDomain;
+        } else {
+          document.getElementById('current-domain').textContent = 'Browser Internal';
         }
+      } catch (e) {
+        document.getElementById('current-domain').textContent = 'New Tab / Internal';
       }
-    });
+    }
   }
 
-  // Query background service worker for live device and network status
+  // Query background service worker for live device, domain usage, and network status
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-    chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (status) => {
+    chrome.runtime.sendMessage({ type: 'GET_STATUS', domain: activeDomain }, (status) => {
       if (status) {
+        const usedSec = status.domainUsedSeconds || 0;
+        const mins = Math.floor(usedSec / 60);
+        const secs = usedSec % 60;
+        const durEl = document.getElementById('active-duration');
+        const limEl = document.getElementById('active-limit');
+        const progEl = document.getElementById('usage-progress');
+
+        if (durEl) durEl.textContent = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+        if (status.domainEval && status.domainEval.limitMinutes > 0) {
+          const limMins = status.domainEval.limitMinutes;
+          if (limEl) limEl.textContent = `/ ${limMins}m daily`;
+          const pct = Math.min(100, Math.round((usedSec / (limMins * 60)) * 100));
+          if (progEl) progEl.style.width = `${pct}%`;
+        } else if (status.domainEval && status.domainEval.action === 'BLOCK') {
+          if (limEl) limEl.textContent = '/ Restricted';
+          if (progEl) progEl.style.width = '100%';
+        } else {
+          if (limEl) limEl.textContent = '/ Uncapped';
+          if (progEl) progEl.style.width = activeDomain ? '12%' : '0%';
+        }
         const netBadge = document.getElementById('net-badge');
         if (netBadge) {
           netBadge.textContent = status.networkState || 'ONLINE';

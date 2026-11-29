@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/focusguard/focusguard/backend/internal/events"
 	"github.com/focusguard/focusguard/backend/internal/middleware"
 	"github.com/focusguard/focusguard/backend/pkg/logger"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type Handler struct {
@@ -40,9 +40,26 @@ func (h *Handler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name == "" || req.LimitSeconds <= 0 {
-		http.Error(w, `{"error":"Policy name required and limitSeconds must be positive"}`, http.StatusBadRequest)
+	if strings.TrimSpace(req.Name) == "" || req.LimitSeconds < 0 {
+		http.Error(w, `{"error":"Policy name required and limitSeconds must be 0 or positive"}`, http.StatusBadRequest)
 		return
+	}
+	if len(req.Targets) == 0 {
+		http.Error(w, `{"error":"At least one policy target is required"}`, http.StatusBadRequest)
+		return
+	}
+	for i := range req.Targets {
+		tt := strings.ToUpper(strings.TrimSpace(string(req.Targets[i].TargetType)))
+		if tt == "DOMAIN" || tt == "" {
+			req.Targets[i].TargetType = TargetWebsite
+		} else {
+			req.Targets[i].TargetType = TargetType(tt)
+		}
+		if req.Targets[i].TargetType == TargetWebsite {
+			req.Targets[i].TargetValue = NormalizeDomain(req.Targets[i].TargetValue)
+		} else {
+			req.Targets[i].TargetValue = strings.TrimSpace(req.Targets[i].TargetValue)
+		}
 	}
 
 	if req.Period == "" {
@@ -497,5 +514,3 @@ func (h *Handler) SyncDevicePolicies(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
 }
-
-

@@ -26,12 +26,13 @@ type CreateSessionRequest struct {
 }
 
 type CreateSessionResponse struct {
-	SessionID    uuid.UUID     `json:"sessionId"`
-	PairingCode  string        `json:"pairingCode"`
-	QRPayload    string        `json:"qrPayload"`
-	Status       SessionStatus `json:"status"`
-	ExpiresAt    time.Time     `json:"expiresAt"`
-	ExpiresInSec int           `json:"expiresInSec"`
+	SessionID        uuid.UUID     `json:"sessionId"`
+	PairingCode      string        `json:"pairingCode"`
+	QRPayload        string        `json:"qrPayload"`
+	Status           SessionStatus `json:"status"`
+	ExpiresAt        time.Time     `json:"expiresAt"`
+	ExpiresInSec     int           `json:"expiresInSec"`
+	ExpiresInSeconds int           `json:"expiresInSeconds"`
 }
 
 type EnrollmentRequest struct {
@@ -45,14 +46,14 @@ type EnrollmentRequest struct {
 }
 
 type PairingSessionDetail struct {
-	SessionID              uuid.UUID              `json:"sessionId"`
-	OwnerUserID            uuid.UUID              `json:"ownerUserId"`
-	Status                 SessionStatus          `json:"status"`
+	SessionID               uuid.UUID              `json:"sessionId"`
+	OwnerUserID             uuid.UUID              `json:"ownerUserId"`
+	Status                  SessionStatus          `json:"status"`
 	RequestedDeviceMetadata map[string]interface{} `json:"requestedDeviceMetadata,omitempty"`
-	EnrolledDeviceID       *uuid.UUID             `json:"enrolledDeviceId,omitempty"`
-	ExpiresAt              time.Time              `json:"expiresAt"`
-	ExpiresInSec           int                    `json:"expiresInSec"`
-	CreatedAt              time.Time              `json:"createdAt"`
+	EnrolledDeviceID        *uuid.UUID             `json:"enrolledDeviceId,omitempty"`
+	ExpiresAt               time.Time              `json:"expiresAt"`
+	ExpiresInSec            int                    `json:"expiresInSec"`
+	CreatedAt               time.Time              `json:"createdAt"`
 }
 
 type DeviceStatusPollResponse struct {

@@ -1,16 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FocusGuard — Fleet Attention & Focus Command Center</title>
-  <meta name="description" content="Next-generation cross-platform attention governance, live website telemetry, and synchronized device fleet lockdown.">
+  <title>FocusGuard — Multi-Device & App Control Command Center</title>
+  <meta name="description"
+    content="Production cross-platform attention enforcement, desktop app control, and remote multi-device fleet command center.">
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
+
 <body class="theme-dark">
   <div id="ambient-glow" class="ambient-glow" aria-hidden="true"></div>
 
@@ -25,39 +30,59 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <span class="brand-name">FOCUS<span class="gradient-text">GUARD</span></span>
-            <span class="version-tag">ENTERPRISE v2.4</span>
+            <span class="version-tag">PRODUCTION v3.0</span>
           </div>
-          <span class="brand-subtitle">Cross-Platform Attention Control</span>
+          <span class="brand-subtitle">Cross-Platform App & Fleet Control</span>
         </div>
       </div>
 
       <div class="header-center-status">
-        <div class="status-pill status-fleet-protected" id="fleet-health-pill">
+        <div class="status-pill status-fleet-protected" id="fleet-health-pill" onclick="window.switchTab('devices')"
+          style="cursor: pointer;" title="View Connected Fleet">
           <span class="pulse-dot"></span>
-          <span id="fleet-status-text">Fleet Protected • 3 Devices Synced</span>
+          <span id="fleet-status-text">Fleet Protected • Syncing</span>
         </div>
         <div class="status-pill status-ws-live" id="ws-sync-pill">
-          <svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
+          <svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" />
+          </svg>
           <span id="ws-status-text">Real-Time Sync Active</span>
         </div>
       </div>
 
       <div class="header-user-actions">
-        <button class="btn btn-secondary btn-icon" id="btn-manual-sync" title="Sync All Fleet Telemetry" onclick="window.triggerFleetSync()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-          <span class="btn-label-desktop">Sync Now</span>
+        <button class="btn btn-secondary btn-icon" onclick="window.openCommandPalette()"
+          title="Quick Command Palette (⌘K / Ctrl+K)">
+          <span>⌘K</span>
+        </button>
+
+        <button class="btn btn-secondary btn-icon" id="btn-theme-toggle" onclick="window.toggleTheme()"
+          title="Switch Dark / Light Theme">
+          <span id="theme-icon">☀️</span>
+        </button>
+
+        <button class="btn btn-secondary btn-icon" id="btn-manual-sync" title="Sync All Fleet Telemetry"
+          onclick="window.triggerFleetSync()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+          </svg>
+          <span class="btn-label-desktop">Sync</span>
         </button>
 
         <button class="btn btn-primary" id="btn-open-pairing-modal" onclick="window.openPairingModal()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
-          <span>Pair Device</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+            <path d="M12 18h.01" />
+          </svg>
+          <span>Pair & Control Device</span>
         </button>
 
-        <div class="user-profile-badge" id="user-profile-badge">
-          <div class="avatar-circle">RO</div>
+        <div class="user-profile-badge" id="user-profile-badge" onclick="window.openAuthModal()"
+          style="cursor: pointer;" title="Account & Authentication Settings">
+          <div class="avatar-circle" id="user-avatar-initials">FG</div>
           <div class="user-meta">
             <span class="user-name" id="user-display-email">demo@focusguard.local</span>
-            <span class="user-role">ORGANIZATION OWNER</span>
+            <span class="user-role" id="user-display-role">CONTROLLER • ACCOUNT</span>
           </div>
         </div>
       </div>
@@ -68,6 +93,9 @@
   <main class="app-main">
     <div class="content-container">
 
+      <!-- LIVE INCOMING APPROVALS BAR (Pairing Handshakes & Time Extension Requests) -->
+      <div id="live-approvals-stack" class="approvals-stack" style="display: none;"></div>
+
       <!-- HERO BANNER: Cross-Platform Focus Lockdown Controller -->
       <section class="focus-hero-card" id="focus-hero-card">
         <div class="focus-hero-background-art"></div>
@@ -75,28 +103,30 @@
           <div class="focus-hero-info">
             <div class="focus-state-badge" id="focus-state-badge">
               <span class="badge-dot"></span>
-              <span id="focus-mode-label">STANDBY • NORMAL BROWSING</span>
+              <span id="focus-mode-label">STANDBY • POLICY PROTECTION ACTIVE</span>
             </div>
             <h1 class="focus-hero-title" id="focus-main-heading">
-              Deep Work & Attention Lockdown
+              Deep Work, App Shield & Remote Fleet Control
             </h1>
             <p class="focus-hero-description" id="focus-hero-desc">
-              Trigger instant, hardware-level focus across your enrolled macOS workstation, browser extensions, and mobile fleet. Social media, video algorithms, and distraction targets are immediately sealed.
+              Command your own workstation apps and remotely govern enrolled family, classroom, or team devices in real
+              time. Instant DeclarativeNetRequest browser sealing, native macOS app shielding, and live WebSocket remote
+              commands.
             </p>
 
             <div class="focus-presets-row" id="focus-presets-container">
               <span class="presets-label">Quick Launch:</span>
-              <button class="btn-preset active" data-mins="45" onclick="window.selectFocusPreset(45)">
-                <span class="preset-time">45m</span>
-                <span class="preset-name">Deep Work</span>
-              </button>
               <button class="btn-preset" data-mins="25" onclick="window.selectFocusPreset(25)">
                 <span class="preset-time">25m</span>
                 <span class="preset-name">Pomodoro</span>
               </button>
+              <button class="btn-preset active" data-mins="45" onclick="window.selectFocusPreset(45)">
+                <span class="preset-time">45m</span>
+                <span class="preset-name">Deep Work</span>
+              </button>
               <button class="btn-preset" data-mins="60" onclick="window.selectFocusPreset(60)">
                 <span class="preset-time">60m</span>
-                <span class="preset-name">Power Hour</span>
+                <span class="preset-name">Study Lock</span>
               </button>
               <button class="btn-preset" data-mins="90" onclick="window.selectFocusPreset(90)">
                 <span class="preset-time">90m</span>
@@ -113,17 +143,25 @@
               </div>
               <div class="active-focus-controls" id="active-focus-controls">
                 <button class="btn btn-hero-start" id="btn-toggle-focus" onclick="window.handleFocusButtonClick()">
-                  <svg class="btn-hero-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg>
-                  <span id="btn-focus-text">Enforce Lockdown</span>
+                  <svg class="btn-hero-icon" viewBox="0 0 24 24" fill="currentColor">
+                    <path
+                      d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z" />
+                  </svg>
+                  <span id="btn-focus-text">Enforce Fleet Lockdown</span>
                 </button>
-                <button class="btn btn-hero-cancel" id="btn-cancel-focus" style="display: none;" onclick="window.endFocusLockdown()">
-                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h12v12H6z"/></svg>
-                  <span>Release Fleet</span>
+                <button class="btn btn-hero-cancel" id="btn-cancel-focus" style="display: none;"
+                  onclick="window.endFocusLockdown()">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M6 6h12v12H6z" />
+                  </svg>
+                  <span>Release Fleet Lockdown</span>
                 </button>
               </div>
               <div class="sync-guarantee-tag">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                <span>Synchronized via WebSocket + DeclarativeNetRequest</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                </svg>
+                <span>WebSocket Broadcast + Browser DNR + macOS App Shield</span>
               </div>
             </div>
           </div>
@@ -132,12 +170,14 @@
 
       <!-- FLEET OVERVIEW METRICS: 4 Premium KPI Cards -->
       <section class="kpi-grid" id="kpi-grid">
-        <!-- KPI 1: Real Website Time -->
         <div class="kpi-card" id="kpi-total-time">
           <div class="kpi-header">
-            <span class="kpi-title">Total Browsing Time Today</span>
+            <span class="kpi-title">Active Web & App Time Today</span>
             <div class="kpi-icon-circle icon-cyan">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
             </div>
           </div>
           <div class="kpi-metric-row">
@@ -145,36 +185,42 @@
             <span class="kpi-badge badge-green" id="kpi-web-count-badge">0 Domains</span>
           </div>
           <div class="kpi-footer">
-            <span class="kpi-subtext">Real-time foreground browsing duration across all tabs</span>
+            <span class="kpi-subtext">Idempotent cross-device foreground usage telemetry</span>
           </div>
         </div>
 
-        <!-- KPI 2: Distraction vs Budget -->
         <div class="kpi-card" id="kpi-distraction">
           <div class="kpi-header">
-            <span class="kpi-title">Daily Distraction Budget</span>
+            <span class="kpi-title">Shared Distraction Budget</span>
             <div class="kpi-icon-circle icon-red">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
             </div>
           </div>
           <div class="kpi-metric-row">
             <span class="kpi-value" id="kpi-distraction-used">0m</span>
-            <span class="kpi-budget-limit" id="kpi-budget-total">/ 30 min cap</span>
+            <span class="kpi-budget-limit" id="kpi-budget-total">/ 50 min cap</span>
           </div>
           <div class="kpi-progress-bar">
             <div class="kpi-progress-fill" id="kpi-budget-fill" style="width: 0%;"></div>
           </div>
           <div class="kpi-footer">
-            <span class="kpi-subtext" id="kpi-budget-status-text">Social Media & Streaming Attention Cap</span>
+            <span class="kpi-subtext" id="kpi-budget-status-text">Unified Social, Video & Gaming cap across all
+              nodes</span>
           </div>
         </div>
 
-        <!-- KPI 3: Transparent Attention Score -->
         <div class="kpi-card" id="kpi-attention-score">
           <div class="kpi-header">
             <span class="kpi-title">Attention Governance Score</span>
             <div class="kpi-icon-circle icon-violet">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon
+                  points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+              </svg>
             </div>
           </div>
           <div class="kpi-metric-row">
@@ -182,73 +228,119 @@
             <span class="kpi-badge badge-green" id="kpi-score-rating">EXCELLENT</span>
           </div>
           <div class="kpi-footer">
-            <span class="kpi-subtext" id="kpi-score-formula">Focus completion + Adherence - Distraction penalties</span>
+            <span class="kpi-subtext" id="kpi-score-formula">Focus(40) + Adherence(30) - Distraction(20) +
+              Shield(10)</span>
           </div>
         </div>
 
-        <!-- KPI 4: Fleet Enrolled Devices -->
-        <div class="kpi-card" id="kpi-fleet-devices">
+        <div class="kpi-card" id="kpi-fleet-devices" onclick="window.switchTab('devices')" style="cursor: pointer;">
           <div class="kpi-header">
-            <span class="kpi-title">Connected Device Fleet</span>
+            <span class="kpi-title">Controlled Fleet & Apps</span>
             <div class="kpi-icon-circle icon-emerald">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
             </div>
           </div>
           <div class="kpi-metric-row">
-            <span class="kpi-value" id="kpi-devices-count">3</span>
-            <span class="kpi-badge badge-green" id="kpi-devices-online-badge">All Online</span>
+            <span class="kpi-value" id="kpi-devices-count">0</span>
+            <span class="kpi-badge badge-green" id="kpi-devices-online-badge">Online</span>
           </div>
           <div class="kpi-footer">
-            <span class="kpi-subtext">macOS Workstation • Chrome Extension • Mobile</span>
+            <span class="kpi-subtext" id="kpi-devices-subtext">Click to remote-control devices or pair new nodes</span>
           </div>
         </div>
       </section>
 
-      <!-- NAVIGATION TABS -->
+      <!-- NAVIGATION TABS (6 Production Modules) -->
       <nav class="views-nav" aria-label="Command Center Views">
         <div class="views-tab-list" role="tablist">
-          <button class="view-tab active" id="tab-analytics" role="tab" aria-selected="true" onclick="window.switchTab('analytics')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
-            <span>Live Website Analytics</span>
+          <button class="view-tab active" id="tab-analytics" role="tab" aria-selected="true"
+            onclick="window.switchTab('analytics')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 20V10M12 20V4M6 20v-6" />
+            </svg>
+            <span>Live Analytics</span>
             <span class="tab-badge" id="tab-web-count">0</span>
           </button>
 
-          <button class="view-tab" id="tab-policies" role="tab" aria-selected="false" onclick="window.switchTab('policies')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <button class="view-tab" id="tab-apps" role="tab" aria-selected="false" onclick="window.switchTab('apps')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="14" width="7" height="7" rx="1" />
+              <rect x="3" y="14" width="7" height="7" rx="1" />
+            </svg>
+            <span>Control Other Apps</span>
+            <span class="tab-badge" id="tab-apps-count">0</span>
+          </button>
+
+          <button class="view-tab" id="tab-devices" role="tab" aria-selected="false"
+            onclick="window.switchTab('devices')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+            </svg>
+            <span>Control Other Devices</span>
+            <span class="tab-badge" id="tab-devices-badge">0</span>
+          </button>
+
+          <button class="view-tab" id="tab-policies" role="tab" aria-selected="false"
+            onclick="window.switchTab('policies')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
             <span>Policy Governance</span>
             <span class="tab-badge" id="tab-policies-count">0</span>
           </button>
 
-          <button class="view-tab" id="tab-devices" role="tab" aria-selected="false" onclick="window.switchTab('devices')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            <span>Device Fleet</span>
-            <span class="tab-badge" id="tab-devices-badge">3</span>
+          <button class="view-tab" id="tab-diagnostics" role="tab" aria-selected="false"
+            onclick="window.switchTab('diagnostics')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+            </svg>
+            <span>Diagnostics & Privacy</span>
           </button>
 
           <button class="view-tab" id="tab-audit" role="tab" aria-selected="false" onclick="window.switchTab('audit')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-            <span>Security & Audit Log</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="16" y1="13" x2="8" y2="13" />
+              <line x1="16" y1="17" x2="8" y2="17" />
+            </svg>
+            <span>Security & Audit</span>
           </button>
         </div>
       </nav>
 
       <!-- TAB PANEL 1: LIVE WEBSITE & DOMAIN ANALYTICS -->
       <section class="tab-panel active" id="panel-analytics" role="tabpanel">
+        <!-- Smart Policy Recommendations Banner -->
+        <div id="recommendations-strip" class="recommendations-strip" style="display: none;"></div>
+
         <div class="panel-card">
           <div class="panel-card-header">
             <div>
-              <h2 class="panel-title">Real-Time Website Attention Breakdown</h2>
-              <p class="panel-subtitle">Accurate millisecond telemetry collected directly from your active browser tabs & native processes.</p>
+              <h2 class="panel-title">Real-Time Website & Attention Breakdown</h2>
+              <p class="panel-subtitle">Accurate foreground telemetry streamed from your browser extensions, macOS
+                collector, and companion devices.</p>
             </div>
-            <div class="panel-actions">
+            <div class="panel-actions" style="display: flex; gap: 10px; align-items: center;">
               <div class="search-input-wrapper">
-                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="website-search-input" placeholder="Search domain..." oninput="window.handleWebsiteSearch(this.value)">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input type="text" id="website-search-input" placeholder="Search domain or category..."
+                  oninput="window.handleWebsiteSearch(this.value)">
               </div>
             </div>
           </div>
 
-          <!-- Category Filter Bar -->
           <div class="filter-strip">
             <div class="filter-chips" id="filter-chips-container">
               <button class="filter-chip active" id="fchip-ALL" onclick="window.applyCategoryFilter('ALL')">
@@ -273,20 +365,18 @@
             </div>
           </div>
 
-          <!-- Real Website Telemetry Table -->
           <div class="table-container">
             <table class="data-table" id="websites-table">
               <thead>
                 <tr>
-                  <th style="width: 32%;">Domain / Website</th>
-                  <th style="width: 20%;">Category</th>
-                  <th style="width: 16%;">Time Spent Today</th>
-                  <th style="width: 20%;">Budget & Limit Progress</th>
-                  <th style="width: 12%; text-align: right;">Policy Action</th>
+                  <th style="width: 30%;">Domain / Website</th>
+                  <th style="width: 18%;">Category</th>
+                  <th style="width: 14%;">Active Time</th>
+                  <th style="width: 22%;">Budget & Enforcement</th>
+                  <th style="width: 16%; text-align: right;">Quick Control</th>
                 </tr>
               </thead>
               <tbody id="websites-table-body">
-                <!-- Dynamically populated from real PostgreSQL telemetry -->
                 <tr>
                   <td colspan="5" class="table-empty-row">
                     <div class="empty-state-spinner"></div>
@@ -299,51 +389,151 @@
         </div>
       </section>
 
-      <!-- TAB PANEL 2: POLICY GOVERNANCE -->
-      <section class="tab-panel" id="panel-policies" role="tabpanel">
-        <div class="policies-two-col">
-          <!-- Active Policies List -->
-          <div class="panel-card flex-2">
-            <div class="panel-card-header">
-              <div>
-                <h2 class="panel-title">Active Attention Policies</h2>
-                <p class="panel-subtitle">Enforced deterministically via WebExtension DNR & macOS Kernel/System Monitors.</p>
-              </div>
-              <button class="btn btn-primary btn-sm" onclick="window.openCreatePolicyModal()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>Add Policy</span>
-              </button>
+      <!-- TAB PANEL 2: CONTROL OTHER APPS (LOCAL & HOST DESKTOP APP CONTROLLER) -->
+      <section class="tab-panel" id="panel-apps" role="tabpanel">
+        <div class="panel-card" style="margin-bottom: 20px;">
+          <div class="panel-card-header">
+            <div>
+              <h2 class="panel-title">Desktop Application Controller & Shield</h2>
+              <p class="panel-subtitle">Monitor and control other running applications on your computer — quit
+                distractions, hide windows, launch study tools, or apply 24/7 app shields.</p>
             </div>
-
-            <div class="policies-list" id="policies-list-container">
-              <!-- Rendered via JavaScript -->
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="window.controlHostSystem('MUTE_AUDIO')">🔇 Mute
+                Audio</button>
+              <button class="btn btn-secondary btn-sm" onclick="window.controlHostSystem('UNMUTE_AUDIO')">🔊 Unmute
+                Audio</button>
+              <button class="btn btn-secondary btn-sm" onclick="window.sendDesktopTestAlert()">🔔 Desktop Alert</button>
+              <button class="btn btn-primary btn-sm" onclick="window.fetchRunningApps()">↻ Refresh Running Apps</button>
             </div>
           </div>
 
-          <!-- Policy Adherence Simulator & Inspector -->
+          <!-- Quick Launch & Instant App Block Bar -->
+          <div class="quick-app-toolbar">
+            <div class="quick-app-group">
+              <span class="form-label">Launch Productive App or Study URL:</span>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
+                <button class="btn btn-sm btn-outline" onclick="window.launchHostApp('Notes')">📝 Notes</button>
+                <button class="btn btn-sm btn-outline" onclick="window.launchHostApp('Calendar')">📅 Calendar</button>
+                <button class="btn btn-sm btn-outline" onclick="window.launchHostApp('Calculator')">🧮
+                  Calculator</button>
+                <button class="btn btn-sm btn-outline" onclick="window.openHostUrl('https://scholar.google.com')">🎓
+                  Google Scholar</button>
+                <button class="btn btn-sm btn-outline" onclick="window.openHostUrl('https://github.com')">💻
+                  GitHub</button>
+              </div>
+            </div>
+            <div class="quick-app-group">
+              <span class="form-label">Block Any Application by Name (Auto-Shields on Open):</span>
+              <div style="display: flex; gap: 8px; margin-top: 6px;">
+                <input type="text" id="block-app-name-input" class="form-input"
+                  placeholder="e.g. Discord, Spotify, Steam, Messages">
+                <button class="btn btn-danger btn-sm" onclick="window.blockAppByNameInput(0)">Block 24/7</button>
+                <button class="btn btn-secondary btn-sm" onclick="window.blockAppByNameInput(30)">Cap 30m</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="apps-grid" id="running-apps-grid">
+            <div class="table-empty-row">Scanning active desktop applications...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB PANEL 3: CONTROL OTHER DEVICES (REMOTE FLEET COMMAND CENTER) -->
+      <section class="tab-panel" id="panel-devices" role="tabpanel">
+        <div class="panel-card" style="margin-bottom: 20px;">
+          <div class="panel-card-header">
+            <div>
+              <h2 class="panel-title">Remote Fleet & Multi-Device Control Center</h2>
+              <p class="panel-subtitle">Control enrolled family, student, or team devices remotely — lock screens, send
+                live nudges, push study URLs, or grant bonus minutes.</p>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="window.openCompanionSimulator()"
+                title="Open a live Managed Companion Device in a new tab to test remote control!">
+                📱 Open Companion Device
+              </button>
+              <button class="btn btn-secondary btn-sm" onclick="window.openRemoteCommandModal('ALL')">
+                📡 Broadcast Message / URL
+              </button>
+              <button class="btn btn-danger btn-sm" id="btn-emergency-stop-all"
+                onclick="window.emergencyStopAllDevices()">
+                🚨 Lockdown All Devices
+              </button>
+              <button class="btn btn-outline-success btn-sm" id="btn-resume-all" onclick="window.resumeAllDevices()">
+                🔓 Unlock All
+              </button>
+              <button class="btn btn-primary btn-sm" onclick="window.openPairingModal()">
+                + Pair New Device
+              </button>
+            </div>
+          </div>
+
+          <div class="devices-grid" id="devices-grid-container"></div>
+        </div>
+
+        <!-- Live Remote Command Execution History -->
+        <div class="panel-card">
+          <div class="panel-card-header">
+            <div>
+              <h3 class="panel-title" style="font-size: 16px;">Remote Command Execution Telemetry</h3>
+              <p class="panel-subtitle">Real-time dispatch and acknowledgement status across controlled devices.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="window.fetchCommandHistory()">↻ Refresh</button>
+          </div>
+          <div id="command-history-list" class="audit-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB PANEL 4: POLICY GOVERNANCE -->
+      <section class="tab-panel" id="panel-policies" role="tabpanel">
+        <div class="policies-two-col">
+          <div class="panel-card flex-2">
+            <div class="panel-card-header">
+              <div>
+                <h2 class="panel-title">Active Attention & App Policies</h2>
+                <p class="panel-subtitle">Compiled atomically into Browser DNR rules, Android DNS sinkholes, and macOS
+                  App Shields.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="window.openCreatePolicyModal()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Policy</span>
+              </button>
+            </div>
+
+            <div class="policies-list" id="policies-list-container"></div>
+          </div>
+
           <div class="panel-card flex-1">
             <div class="panel-card-header">
               <div>
-                <h2 class="panel-title">Policy Inspector</h2>
-                <p class="panel-subtitle">Simulate real-time multi-layered evaluation.</p>
+                <h2 class="panel-title">Policy Inspector & Dry-Run</h2>
+                <p class="panel-subtitle">Verify exact enforcement layer & conflict precedence for any domain or app.
+                </p>
               </div>
             </div>
 
             <div class="inspector-form">
-              <label for="inspect-domain-input" class="form-label">Domain or Application</label>
+              <label for="inspect-domain-input" class="form-label">Domain or Application Name</label>
               <div class="input-with-button">
-                <input type="text" id="inspect-domain-input" class="form-input" value="youtube.com" placeholder="e.g. youtube.com, reddit.com">
-                <button class="btn btn-secondary" onclick="window.inspectDomainPolicy()">Inspect</button>
+                <input type="text" id="inspect-domain-input" class="form-input" value="youtube.com"
+                  placeholder="e.g. youtube.com, github.com, Discord"
+                  onkeydown="if(event.key==='Enter') window.inspectDomainPolicy()">
+                <button class="btn btn-primary" onclick="window.inspectDomainPolicy()">Inspect</button>
               </div>
             </div>
 
             <div class="inspector-result-card" id="inspector-result-box">
               <div class="result-header">
                 <span class="result-target" id="inspect-result-target">youtube.com</span>
-                <span class="badge badge-red" id="inspect-result-badge">RESTRICTED</span>
+                <span class="kpi-badge badge-purple" id="inspect-result-badge">READY TO INSPECT</span>
               </div>
               <p class="result-detail" id="inspect-result-detail">
-                Enforcing strict daily attention cap of 30 minutes via Social & Video Attention Budget policy.
+                Click Inspect to evaluate real-time policy rules, daily usage budget, and enforcing layers.
               </p>
               <div class="result-meta">
                 <span class="meta-label">Enforcing Layers:</span>
@@ -351,11 +541,11 @@
               </div>
             </div>
 
-            <!-- Quick 1-Click Rule Builder -->
             <div class="quick-rule-box">
-              <h3 class="quick-rule-title">Instant 1-Click Domain Cap</h3>
+              <h3 class="quick-rule-title">Instant 1-Click Domain Rule</h3>
               <div class="quick-rule-form">
-                <input type="text" id="quick-domain-input" class="form-input" placeholder="e.g. tiktok.com, x.com">
+                <input type="text" id="quick-domain-input" class="form-input"
+                  placeholder="e.g. tiktok.com, x.com, reddit.com">
                 <div class="quick-rule-presets">
                   <button class="btn btn-sm btn-outline" onclick="window.quickAddDomainRule(15)">Cap 15m</button>
                   <button class="btn btn-sm btn-outline" onclick="window.quickAddDomainRule(30)">Cap 30m</button>
@@ -367,143 +557,321 @@
         </div>
       </section>
 
-      <!-- TAB PANEL 3: DEVICE FLEET -->
-      <section class="tab-panel" id="panel-devices" role="tabpanel">
-        <div class="panel-card">
-          <div class="panel-card-header">
-            <div>
-              <h2 class="panel-title">Enrolled Multi-Device Fleet</h2>
-              <p class="panel-subtitle">All devices bound to your account with cryptographic hardware signatures.</p>
+      <!-- TAB PANEL 5: DIAGNOSTICS & PRIVACY -->
+      <section class="tab-panel" id="panel-diagnostics" role="tabpanel">
+        <div class="policies-two-col">
+          <div class="panel-card">
+            <div class="panel-card-header">
+              <div>
+                <h2 class="panel-title">5-Point Protection Diagnostics Self-Test</h2>
+                <p class="panel-subtitle">Automated verification of DNR filter compilation, DNS sinkhole, monotonic
+                  sync, and offline cache.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="window.runProtectionDiagnostics()">▶ Run
+                Self-Test</button>
             </div>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <button class="btn btn-danger btn-sm" id="btn-emergency-stop-all" onclick="window.emergencyStopAllDevices()" title="Remotely stop/lock down app protection on all fleet devices">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-                <span>🚨 Emergency Stop All</span>
-              </button>
-              <button class="btn btn-outline-success btn-sm" id="btn-resume-all" onclick="window.resumeAllDevices()" title="Resume app protection and unlock all devices">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                <span>🔓 Resume All</span>
-              </button>
-              <button class="btn btn-primary btn-sm" onclick="window.openPairingModal()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
-                <span>Pair New Device</span>
-              </button>
-            </div>
+            <div id="diagnostics-results-box" class="audit-list"></div>
           </div>
 
-          <div class="devices-grid" id="devices-grid-container">
-            <!-- Dynamically populated -->
+          <div class="panel-card">
+            <div class="panel-card-header">
+              <div>
+                <h2 class="panel-title">Privacy, Data Transparency & Support</h2>
+                <p class="panel-subtitle">Strict domain-only telemetry — zero full URLs, zero keystrokes, zero page
+                  contents collected.</p>
+              </div>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+              <div class="policy-row-card">
+                <div class="policy-info">
+                  <span class="policy-title">Privacy-First Telemetry Guarantee</span>
+                  <span class="policy-meta">Only normalized hostnames (e.g. <code>youtube.com</code>) and app names are
+                    stored. Query parameters, paths, and cookies never leave your browser.</span>
+                </div>
+                <span class="kpi-badge badge-green">VERIFIED</span>
+              </div>
+              <div class="policy-row-card">
+                <div class="policy-info">
+                  <span class="policy-title">Diagnostic Support Bundle</span>
+                  <span class="policy-meta">Export a sanitized <code>support-report.json</code> containing system
+                    health, policy versions, and fleet status (tokens redacted).</span>
+                </div>
+                <button class="btn btn-secondary btn-sm" onclick="window.exportSupportBundle()">⬇
+                  support-report.json</button>
+              </div>
+              <div class="policy-row-card">
+                <div class="policy-info">
+                  <span class="policy-title">Full Telemetry & Policy Export (CSV / JSON)</span>
+                  <span class="policy-meta">Download all your attention analytics, policies, and enrolled device
+                    metadata.</span>
+                </div>
+                <div style="display: flex; gap: 6px;">
+                  <button class="btn btn-outline btn-sm" onclick="window.exportUserData('csv')">CSV</button>
+                  <button class="btn btn-outline btn-sm" onclick="window.exportUserData('json')">JSON</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB PANEL 4: SECURITY & AUDIT LOG -->
+      <!-- TAB PANEL 6: SECURITY & AUDIT LOG -->
       <section class="tab-panel" id="panel-audit" role="tabpanel">
         <div class="panel-card">
           <div class="panel-card-header">
             <div>
-              <h2 class="panel-title">System Audit & Telemetry Log</h2>
-              <p class="panel-subtitle">Immutable audit trail of policy evaluations, tamper events, and cross-device sync broadcasts.</p>
+              <h2 class="panel-title">Immutable Security & Enforcement Audit Log</h2>
+              <p class="panel-subtitle">Cryptographic pairing events, remote device commands, tamper warnings, and
+                policy changes.</p>
             </div>
-            <button class="btn btn-secondary btn-sm" onclick="window.fetchAuditLogs()">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-              <span>Refresh Log</span>
-            </button>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <div class="search-input-wrapper">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input type="text" id="audit-search-input" placeholder="Filter audit actions..."
+                  oninput="window.renderAuditLogs()">
+              </div>
+              <button class="btn btn-secondary btn-sm" onclick="window.fetchAuditLogs()">↻ Refresh</button>
+            </div>
           </div>
 
-          <div class="audit-list" id="audit-list-container">
-            <!-- Dynamically populated from backend -->
-          </div>
+          <div class="audit-list" id="audit-list-container"></div>
         </div>
       </section>
 
     </div>
   </main>
 
-  <!-- MODAL: PAIR DEVICE -->
-  <div class="modal-backdrop" id="modal-pairing" style="display: none;" onclick="window.handleBackdropClick(event, 'modal-pairing')">
-    <div class="modal-card">
+  <!-- MODAL: PAIR & CONTROL DEVICE -->
+  <div class="modal-backdrop" id="modal-pairing" style="display: none;"
+    onclick="window.handleBackdropClick(event, 'modal-pairing')">
+    <div class="modal-card" style="max-width: 540px;">
       <div class="modal-header">
-        <h3 class="modal-title">Pair New Device or Extension</h3>
+        <h3 class="modal-title">Pair & Control Another Device</h3>
         <button class="modal-close-btn" onclick="window.closePairingModal()">&times;</button>
       </div>
       <div class="modal-body">
         <p class="modal-desc">
-          Enter this one-time 6-digit cryptographic pairing code in your FocusGuard macOS App, Browser Extension, or Mobile Client:
+          Enter this one-time 6-character code in the FocusGuard Browser Extension, Mobile/Desktop Agent, or Companion
+          Portal to link and control that device:
         </p>
 
-        <div class="pairing-code-box">
-          <span class="pairing-code-digits" id="modal-pairing-code">FG-9024</span>
-          <span class="pairing-code-timer" id="modal-pairing-timer">Expires in 04:59</span>
+        <div class="pairing-grid-layout">
+          <div class="pairing-code-box" style="flex: 1;">
+            <span class="pairing-code-digits" id="modal-pairing-code" onclick="window.copyPairingCode()"
+              style="cursor: pointer;" title="Click to copy">FG-······</span>
+            <span class="pairing-code-timer" id="modal-pairing-timer">Generating secure session...</span>
+            <div style="display: flex; gap: 8px; margin-top: 8px;">
+              <button class="btn btn-xs btn-secondary" onclick="window.copyPairingCode()">📋 Copy Code</button>
+              <button class="btn btn-xs btn-primary" onclick="window.openCompanionWithCurrentCode()">🚀 Open Companion
+                With Code</button>
+            </div>
+          </div>
+          <div class="qr-box" id="modal-qr-box" title="Scan on Phone/Tablet on same Wi-Fi"></div>
         </div>
+
+        <div id="modal-pending-approval-box"></div>
 
         <div class="pairing-steps">
           <div class="pairing-step-item">
             <span class="step-num">1</span>
-            <span>Open FocusGuard Extension popup or macOS native app</span>
+            <span>Open <strong>FocusGuard Extension</strong> or <a href="/companion.html" target="_blank"
+                style="color: var(--accent-cyan);">/companion.html</a> on the target device</span>
           </div>
           <div class="pairing-step-item">
             <span class="step-num">2</span>
-            <span>Click <strong>"Devices & Pairing"</strong> &rarr; enter the 6-character code above</span>
+            <span>Submit the <code>FG-XXXXXX</code> code — an instant <strong>Approve</strong> prompt appears right
+              here!</span>
           </div>
           <div class="pairing-step-item">
             <span class="step-num">3</span>
-            <span>Cryptographic handshake exchanges Ed25519 public keys</span>
+            <span>Once approved, lock/unlock, push study links, or send live nudges anytime.</span>
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" onclick="window.generateNewPairingCode()">Generate New Code</button>
+        <button class="btn btn-secondary" onclick="window.generateNewPairingCode()">↻ New Code</button>
         <button class="btn btn-primary" onclick="window.closePairingModal()">Done</button>
       </div>
     </div>
   </div>
 
   <!-- MODAL: CREATE POLICY -->
-  <div class="modal-backdrop" id="modal-create-policy" style="display: none;" onclick="window.handleBackdropClick(event, 'modal-create-policy')">
-    <div class="modal-card">
+  <div class="modal-backdrop" id="modal-create-policy" style="display: none;"
+    onclick="window.handleBackdropClick(event, 'modal-create-policy')">
+    <div class="modal-card" style="max-width: 520px;">
       <div class="modal-header">
-        <h3 class="modal-title">Create Attention Policy</h3>
+        <h3 class="modal-title">Create Multi-Device / App Policy</h3>
         <button class="modal-close-btn" onclick="window.closeCreatePolicyModal()">&times;</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
           <label class="form-label" for="new-policy-name">Policy Name</label>
-          <input type="text" id="new-policy-name" class="form-input" placeholder="e.g. Social Media Cap, Streaming Restriction">
+          <input type="text" id="new-policy-name" class="form-input"
+            placeholder="e.g. Evening Social Lock, Kid's Gaming Cap, Block Discord">
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="new-policy-target">Target Domain or App Name</label>
-          <input type="text" id="new-policy-target" class="form-input" placeholder="e.g. youtube.com, reddit.com, Slack">
+        <div style="display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px;">
+          <div class="form-group">
+            <label class="form-label" for="new-policy-target-type">Target Type</label>
+            <select id="new-policy-target-type" class="form-select" onchange="window.handleTargetTypeChange()">
+              <option value="WEBSITE">🌐 Website / Domain</option>
+              <option value="APP">🖥️ Desktop / Mobile App</option>
+              <option value="CATEGORY">📂 Category (SOCIAL/VIDEO/GAMING)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="new-policy-target">Target Value</label>
+            <input type="text" id="new-policy-target" class="form-input" placeholder="e.g. youtube.com, reddit.com">
+          </div>
         </div>
 
         <div class="form-group">
           <div class="form-label-row">
-            <label class="form-label" for="new-policy-minutes">Daily Budget Limit (Minutes)</label>
+            <label class="form-label" for="new-policy-minutes">Daily Budget Limit (0 = Strict 24/7 Block)</label>
             <span class="form-val-display" id="new-policy-minutes-display">30 min</span>
           </div>
-          <input type="range" id="new-policy-minutes" class="form-range" min="0" max="180" step="5" value="30" oninput="document.getElementById('new-policy-minutes-display').innerText = this.value == 0 ? 'Blocked (0 min)' : this.value + ' min'">
+          <input type="range" id="new-policy-minutes" class="form-range" min="0" max="180" step="5" value="30"
+            oninput="document.getElementById('new-policy-minutes-display').innerText = this.value == 0 ? 'Strict 24/7 Block (0m)' : this.value + ' min'">
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="new-policy-mode">Enforcement Action</label>
-          <select id="new-policy-mode" class="form-select">
-            <option value="BLOCK">Strict Network & Process Block</option>
-            <option value="WARN">Gentle Warning Banner</option>
-          </select>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="form-group">
+            <label class="form-label" for="new-policy-mode">Enforcement Action</label>
+            <select id="new-policy-mode" class="form-select">
+              <option value="BLOCK">Strict Block / App Shield</option>
+              <option value="WARN">Gentle Warning Banner</option>
+              <option value="ALLOW">Explicit Allowlist</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="new-policy-device-scope">Apply To Devices</label>
+            <select id="new-policy-device-scope" class="form-select">
+              <option value="ALL">All Enrolled Fleet Devices</option>
+            </select>
+          </div>
         </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" onclick="window.closeCreatePolicyModal()">Cancel</button>
-        <button class="btn btn-primary" onclick="window.submitCreatePolicy()">Create & Apply Everywhere</button>
+        <button class="btn btn-primary" onclick="window.submitCreatePolicy()">Create & Enforce Now</button>
       </div>
     </div>
   </div>
 
-  <!-- Toast Notification System -->
-  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  <!-- MODAL: REMOTE CONTROL ACTION (NUDGE / OPEN URL / FOCUS / RENAME) -->
+  <div class="modal-backdrop" id="modal-remote-control" style="display: none;"
+    onclick="window.handleBackdropClick(event, 'modal-remote-control')">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title" id="rc-modal-title">Remote Control Device</h3>
+        <button class="modal-close-btn"
+          onclick="document.getElementById('modal-remote-control').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="rc-target-device-id" value="ALL">
+        <div class="form-group">
+          <label class="form-label" for="rc-command-type">Remote Action</label>
+          <select id="rc-command-type" class="form-select" onchange="window.updateRemoteModalFields()">
+            <option value="SEND_MESSAGE">💬 Send Live Nudge / Alert Banner</option>
+            <option value="OPEN_URL">🌐 Push & Open Study / Work URL</option>
+            <option value="REMOTE_FOCUS_START">🎯 Start Timed Remote Focus Lock (30m)</option>
+            <option value="LOCKDOWN_DEVICE">🚨 Full Emergency Device Lockdown</option>
+            <option value="UNLOCK_DEVICE">🔓 Unlock / Resume Normal Policy</option>
+          </select>
+        </div>
 
-  <!-- JavaScript Application Entry -->
+        <div class="form-group" id="rc-message-group">
+          <label class="form-label" for="rc-message-input">Message / Reason Shown on Target Screen</label>
+          <input type="text" id="rc-message-input" class="form-input"
+            value="Time to wrap up distractions and focus on your session!" placeholder="Enter message...">
+          <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;">
+            <button class="btn btn-xs btn-outline"
+              onclick="document.getElementById('rc-message-input').value='📚 Study block starting now — stay focused!'">📚
+              Study Time</button>
+            <button class="btn btn-xs btn-outline"
+              onclick="document.getElementById('rc-message-input').value='🍽️ Dinner / Family time — please put devices away!'">🍽️
+              Family Time</button>
+            <button class="btn btn-xs btn-outline"
+              onclick="document.getElementById('rc-message-input').value='⏰ Standup in 5 minutes — sync your progress!'">⏰
+              Team Sync</button>
+          </div>
+        </div>
+
+        <div class="form-group" id="rc-url-group" style="display: none;">
+          <label class="form-label" for="rc-url-input">Target URL to Open Remotely</label>
+          <input type="url" id="rc-url-input" class="form-input" value="https://scholar.google.com"
+            placeholder="https://...">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary"
+          onclick="document.getElementById('modal-remote-control').style.display='none'">Cancel</button>
+        <button class="btn btn-primary" onclick="window.submitRemoteControlModal()">⚡ Dispatch Command Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ACCOUNT & AUTHENTICATION -->
+  <div class="modal-backdrop" id="modal-auth" style="display: none;"
+    onclick="window.handleBackdropClick(event, 'modal-auth')">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">Controller Account & Session</h3>
+        <button class="modal-close-btn"
+          onclick="document.getElementById('modal-auth').style.display='none'">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div
+          style="background: var(--bg-surface-elevated); padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-subtle);">
+          <div style="font-size: 11px; color: var(--text-muted);">SIGNED IN AS</div>
+          <div style="font-size: 14px; font-weight: 700; color: #fff; margin-top: 2px;" id="auth-modal-current-user">
+            demo@focusguard.local</div>
+        </div>
+
+        <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px;">
+          <div style="font-size: 13px; font-weight: 700; margin-bottom: 10px;">Switch Account or Register New Controller
+          </div>
+          <div class="form-group" style="margin-bottom: 10px;">
+            <label class="form-label" for="auth-email-input">Email Address</label>
+            <input type="email" id="auth-email-input" class="form-input" placeholder="owner@organization.com">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="auth-password-input">Password (min 8 chars, Argon2id hashed)</label>
+            <input type="password" id="auth-password-input" class="form-input" placeholder="••••••••">
+          </div>
+          <div id="auth-feedback-msg" style="font-size: 12px; margin-top: 8px;"></div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content: space-between;">
+        <button class="btn btn-danger btn-sm" onclick="window.logoutSession()">Sign Out</button>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick="window.submitAuthForm('register')">Create Account</button>
+          <button class="btn btn-primary btn-sm" onclick="window.submitAuthForm('login')">Sign In</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: COMMAND PALETTE (Cmd+K / Ctrl+K) -->
+  <div class="modal-backdrop" id="modal-cmdk" style="display: none;"
+    onclick="window.handleBackdropClick(event, 'modal-cmdk')">
+    <div class="modal-card" style="max-width: 520px;">
+      <div style="padding: 14px 18px; border-bottom: 1px solid var(--border-subtle);">
+        <input type="text" id="cmdk-input" class="form-input" style="width: 100%; font-size: 14px;"
+          placeholder="Type a command (e.g. Lockdown, Pair Device, Mute Audio, Diagnostics)..."
+          oninput="window.renderCommandPalette(this.value)">
+      </div>
+      <div id="cmdk-results"
+        style="max-height: 320px; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 4px;">
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
   <script src="app.js"></script>
 </body>
+
 </html>

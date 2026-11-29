@@ -1,0 +1,450 @@
+package com.focusguard.app
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+data class PairOutcome(
+    val ok: Boolean,
+    val sessionId: String = "",
+    val status: String = "",
+    val deviceId: String = "",
+    val deviceToken: String = "",
+    val message: String = ""
+)
+
+data class PendingCommand(
+    val commandId: String,
+    val commandType: String,
+    val reason: String,
+    val target: String,
+    val durationMinutes: Int
+)
+
+data class SyncedPolicyResult(
+    val policyVersion: Int,
+    val blockedPackages: Set<String>,
+    val allowedPackages: Set<String>,
+    val enabledPolicyCount: Int
+)
+
+data class SyncOutcome(
+    val ok: Boolean,
+    val message: String,
+    val policyVersion: Int = 0,
+    val syncedAppCount: Int = 0,
+    val executedCommands: Int = 0
+)
+
+/**
+ * Pure JVM helper converting FocusGuard Go backend policy targets & commands into Android rules.
+ */
+object BackendMapper {
+
+    private val ALIAS_TO_PACKAGES: Map<String, Set<String>> = mapOf(
+        "youtube.com" to setOf("com.google.android.youtube"),
+        "youtube" to setOf("com.google.android.youtube"),
+        "m.youtube.com" to setOf("com.google.android.youtube"),
+        "instagram.com" to setOf("com.instagram.android"),
+        "instagram" to setOf("com.instagram.android"),
+        "facebook.com" to setOf("com.facebook.katana", "com.facebook.lite"),
+        "facebook" to setOf("com.facebook.katana", "com.facebook.lite"),
+        "tiktok.com" to setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+        "tiktok" to setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+        "reddit.com" to setOf("com.reddit.frontpage"),
+        "reddit" to setOf("com.reddit.frontpage"),
+        "twitter.com" to setOf("com.twitter.android"),
+        "x.com" to setOf("com.twitter.android"),
+        "discord.com" to setOf("com.discord"),
+        "discord" to setOf("com.discord"),
+        "netflix.com" to setOf("com.netflix.mediaclient"),
+        "netflix" to setOf("com.netflix.mediaclient"),
+        "snapchat.com" to setOf("com.snapchat.android"),
+        "snapchat" to setOf("com.snapchat.android"),
+        "chrome" to setOf("com.android.chrome"),
+        "browser" to setOf("com.android.chrome")
+    )
+
+    fun mapTargetToPackages(targetType: String, targetValue: String): Set<String> {
+        val raw = targetValue.trim().lowercase(Locale.US)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .substringBefore("/")
+        if (raw.isEmpty()) return emptySet()
+
+        if (targetType.equals("CATEGORY", ignoreCase = true)) {
+            return when (raw.uppercase(Locale.US)) {
+                "SOCIAL" -> FocusLogic.SOCIAL_APPS
+                "VIDEO", "STREAMING" -> FocusLogic.VIDEO_APPS
+                else -> emptySet()
+            }
+        }
+
+        ALIAS_TO_PACKAGES[raw]?.let { return it }
+
+        val withoutPort = raw.substringBefore(":")
+        ALIAS_TO_PACKAGES[withoutPort]?.let { return it }
+
+        // Direct Android package name heuristic (e.g., com.google.android.youtube)
+        if (targetType.equals("APP", ignoreCase = true) || withoutPort.startsWith("com.") || withoutPort.startsWith("org.")) {
+            if ('.' in withoutPort && !withoutPort.endsWith(".com") && !withoutPort.endsWith(".org") && !withoutPort.endsWith(".net")) {
+                return setOf(withoutPort)
+            }
+        }
+        return emptySet()
+    }
+
+    fun parseSyncedPolicies(jsonText: String): SyncedPolicyResult {
+        val root = JSONObject(jsonText)
+        val version = root.optInt("policyVersion", 1)
+        val policies = root.optJSONArray("policies") ?: JSONArray()
+        val blocked = mutableSetOf<String>()
+        val allowed = mutableSetOf<String>()
+        var enabledCount = 0
+
+        for (i in 0 until policies.length()) {
+            val policy = policies.optJSONObject(i) ?: continue
+            if (!policy.optBoolean("isEnabled", true)) continue
+            enabledCount++
+            val mode = policy.optString("enforcementMode", "BLOCK").uppercase(Locale.US)
+            val targets = policy.optJSONArray("targets") ?: continue
+            for (j in 0 until targets.length()) {
+                val target = targets.optJSONObject(j) ?: continue
+                val tType = target.optString("targetType", "")
+                val tValue = target.optString("targetValue", "")
+                val pkgs = mapTargetToPackages(tType, tValue)
+                if (mode == "ALLOW") {
+                    allowed.addAll(pkgs)
+                } else {
+                    blocked.addAll(pkgs)
+                }
+            }
+        }
+        return SyncedPolicyResult(
+            policyVersion = version,
+            blockedPackages = blocked - allowed,
+            allowedPackages = allowed,
+            enabledPolicyCount = enabledCount
+        )
+    }
+
+    fun parsePendingCommands(jsonText: String): List<PendingCommand> {
+        val root = JSONObject(jsonText)
+        val arr = root.optJSONArray("commands") ?: return emptyList()
+        val list = mutableListOf<PendingCommand>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val payload = item.optJSONObject("payload") ?: JSONObject()
+            list.add(
+                PendingCommand(
+                    commandId = item.optString("commandId", ""),
+                    commandType = item.optString("commandType", "").uppercase(Locale.US),
+                    reason = payload.optString("reason", payload.optString("message", "Locked by fleet controller")),
+                    target = payload.optString("target", payload.optString("targetValue", "")),
+                    durationMinutes = payload.optInt("durationMinutes", 25).coerceIn(1, 240)
+                )
+            )
+        }
+        return list.filter { it.commandId.isNotBlank() && it.commandType.isNotBlank() }
+    }
+}
+
+/**
+ * Lightweight stdlib HTTP client syncing FocusGuard Android with the Go backend.
+ */
+object FocusBackendClient {
+
+    private const val CONNECT_TIMEOUT_MS = 6000
+    private const val READ_TIMEOUT_MS = 8000
+
+    private fun normalizeBaseUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        return if (trimmed.endsWith("/api/v1")) trimmed else "$trimmed/api/v1"
+    }
+
+    private fun isoNow(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
+    }
+
+    private fun todayDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private data class HttpResp(val code: Int, val body: String)
+
+    private fun request(method: String, urlStr: String, bodyJson: String? = null, bearerToken: String? = null): HttpResp {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/json")
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearerToken")
+            }
+            if (bodyJson != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+        }
+        try {
+            if (bodyJson != null) {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
+            return HttpResp(code, text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun pairWithCode(context: Context, rawUrl: String, pairingCode: String, deviceName: String): PairOutcome =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(rawUrl)
+            val cleanCode = pairingCode.trim().uppercase(Locale.US)
+            if (cleanCode.isBlank()) {
+                return@withContext PairOutcome(ok = false, message = "Enter a pairing code from the Web Dashboard.")
+            }
+
+            FocusPrefs.setBackendUrl(context, base)
+            FocusPrefs.setDeviceName(context, deviceName.ifBlank { "FocusGuard Android" })
+
+            val payload = JSONObject()
+                .put("pairingCode", cleanCode)
+                .put("deviceName", FocusPrefs.deviceName(context))
+                .put("platform", "ANDROID")
+                .put("clientType", "ANDROID_APP")
+                .put("appVersion", "1.1")
+                .put("keyAlgorithm", "Ed25519")
+                .put("publicKey", "ed25519-android-${FocusPrefs.deviceName(context).hashCode()}")
+
+            val resp = try {
+                request("POST", "$base/pairing/request", payload.toString())
+            } catch (e: Exception) {
+                return@withContext PairOutcome(ok = false, message = "Connection failed: ${e.message ?: "network error"}")
+            }
+
+            if (resp.code !in 200..299) {
+                val err = runCatching { JSONObject(resp.body).optString("message", JSONObject(resp.body).optString("error", resp.body)) }
+                    .getOrDefault(resp.body)
+                return@withContext PairOutcome(ok = false, message = "Pairing rejected (${resp.code}): $err")
+            }
+
+            val obj = JSONObject(resp.body)
+            val sessionId = obj.optString("sessionId", "")
+            FocusPrefs.setPendingSessionId(context, sessionId)
+            if (sessionId.isBlank()) {
+                return@withContext PairOutcome(ok = false, message = "Missing pairing session ID from backend.")
+            }
+
+            // Poll briefly in case owner approves immediately from Command Center.
+            repeat(8) {
+                val polled = pollSessionStatus(context, base, sessionId)
+                if (polled.ok && polled.deviceToken.isNotBlank()) return@withContext polled
+                if (polled.status == "REJECTED" || polled.status == "EXPIRED") return@withContext polled
+                delay(1000L)
+            }
+
+            PairOutcome(
+                ok = true,
+                sessionId = sessionId,
+                status = "PENDING_APPROVAL",
+                message = "Requested! Approve in Web Dashboard, then tap Check Approval."
+            )
+        }
+
+    suspend fun pollSessionStatus(context: Context, rawUrl: String? = null, sessionIdOverride: String? = null): PairOutcome =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(rawUrl ?: FocusPrefs.backendUrl(context))
+            val sessionId = sessionIdOverride ?: FocusPrefs.pendingSessionId(context)
+            if (sessionId.isBlank()) {
+                return@withContext PairOutcome(ok = false, message = "No pending pairing session.")
+            }
+            val resp = try {
+                request("GET", "$base/pairing/sessions/$sessionId/status")
+            } catch (e: Exception) {
+                return@withContext PairOutcome(ok = false, sessionId = sessionId, message = "Status check failed: ${e.message}")
+            }
+            if (resp.code !in 200..299) {
+                return@withContext PairOutcome(ok = false, sessionId = sessionId, message = "Status HTTP ${resp.code}")
+            }
+            val obj = JSONObject(resp.body)
+            val status = obj.optString("status", "")
+            val deviceId = obj.optString("deviceId", "")
+            val deviceToken = obj.optString("deviceToken", "")
+            if (status == "APPROVED" && deviceId.isNotBlank() && deviceToken.isNotBlank()) {
+                FocusPrefs.saveCredentials(context, base, deviceId, deviceToken)
+                FocusPrefs.setPendingSessionId(context, "")
+                syncAll(context)
+                PairOutcome(
+                    ok = true,
+                    sessionId = sessionId,
+                    status = status,
+                    deviceId = deviceId,
+                    deviceToken = deviceToken,
+                    message = "Paired cleanly as ${deviceId.take(8)}…"
+                )
+            } else {
+                PairOutcome(
+                    ok = status == "PENDING_APPROVAL",
+                    sessionId = sessionId,
+                    status = status,
+                    message = if (status == "PENDING_APPROVAL") "Waiting for owner approval on Command Center…" else "Status: $status"
+                )
+            }
+        }
+
+    suspend fun syncAll(context: Context): SyncOutcome = withContext(Dispatchers.IO) {
+        val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
+        val deviceId = FocusPrefs.deviceId(context)
+        val token = FocusPrefs.deviceToken(context)
+        if (deviceId.isBlank() || token.isBlank()) {
+            return@withContext SyncOutcome(ok = false, message = "Not paired with FocusGuard backend.")
+        }
+
+        val now = System.currentTimeMillis()
+        val stateLabel = when {
+            FocusPrefs.isRemoteLocked(context) -> "LOCKED"
+            FocusPrefs.isFocusActive(context, now) -> "PROTECTED"
+            FocusPrefs.isServiceEnabled(context) -> "STANDBY"
+            else -> "UNPROTECTED"
+        }
+
+        val topApp = FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: ""
+
+        // 1. Heartbeat
+        val hbPayload = JSONObject()
+            .put("appVersion", "1.1")
+            .put("policyVersion", FocusPrefs.policyVersion(context))
+            .put("protectionState", stateLabel)
+            .put("healthMetadata", JSONObject().put("activeTarget", topApp).put("accessibilityOn", FocusPrefs.isServiceEnabled(context)))
+            .put("timestamp", isoNow())
+        val hbResp = runCatching { request("POST", "$base/devices/$deviceId/heartbeat", hbPayload.toString(), token) }.getOrNull()
+        if (hbResp == null || hbResp.code !in 200..299) {
+            val code = hbResp?.code ?: 0
+            return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Backend unreachable ($code)")
+        }
+
+        // 2. Policy Sync
+        var policyVer = FocusPrefs.policyVersion(context)
+        var syncedCount = FocusPrefs.remoteBlockedApps(context).size
+        val polResp = runCatching {
+            request("GET", "$base/device/policies/sync?platform=ANDROID", bearerToken = token)
+        }.getOrNull()
+        if (polResp != null && polResp.code in 200..299) {
+            val parsed = runCatching { BackendMapper.parseSyncedPolicies(polResp.body) }.getOrNull()
+            if (parsed != null) {
+                policyVer = parsed.policyVersion
+                syncedCount = parsed.blockedPackages.size
+                FocusPrefs.setPolicyVersion(context, policyVer)
+                FocusPrefs.setRemoteBlockedApps(context, parsed.blockedPackages)
+            }
+        }
+
+        // 3. Pending Commands
+        var cmdsExecuted = 0
+        val cmdResp = runCatching { request("GET", "$base/commands/pending", bearerToken = token) }.getOrNull()
+        if (cmdResp != null && cmdResp.code in 200..299) {
+            val cmds = runCatching { BackendMapper.parsePendingCommands(cmdResp.body) }.getOrDefault(emptyList())
+            for (cmd in cmds) {
+                when (cmd.commandType) {
+                    "LOCKDOWN_DEVICE", "LOCK_DEVICE" -> {
+                        FocusPrefs.setRemoteLocked(context, true, cmd.reason)
+                    }
+                    "UNLOCK_DEVICE", "LIFT_LOCKDOWN" -> {
+                        FocusPrefs.setRemoteLocked(context, false, "")
+                    }
+                    "STOP_APP" -> {
+                        val mapped = BackendMapper.mapTargetToPackages("APP", cmd.target)
+                        if (mapped.isNotEmpty()) {
+                            FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) + mapped)
+                        }
+                        if (!FocusPrefs.isFocusActive(context)) {
+                            FocusPrefs.setAlwaysOn(context, true)
+                        }
+                    }
+                    "RESUME_APP" -> {
+                        val mapped = BackendMapper.mapTargetToPackages("APP", cmd.target)
+                        if (mapped.isNotEmpty()) {
+                            FocusPrefs.setRemoteBlockedApps(context, FocusPrefs.remoteBlockedApps(context) - mapped)
+                        }
+                    }
+                    "START_FOCUS" -> {
+                        FocusPrefs.startSession(context, cmd.durationMinutes)
+                    }
+                }
+                val ackPayload = JSONObject().put("status", "SUCCEEDED").put("details", "Applied by Android AccessibilityEngine")
+                runCatching { request("POST", "$base/commands/${cmd.commandId}/ack", ackPayload.toString(), token) }
+                cmdsExecuted++
+            }
+        }
+
+        // 4. Usage Delta Sync
+        val today = FocusPrefs.summary(context, now)
+        val seq = FocusPrefs.nextSyncSequence(context)
+        val deltas = JSONArray()
+        if (today.focusToday > 0 || today.blocksToday > 0) {
+            deltas.put(
+                JSONObject()
+                    .put("id", "android_${deviceId.take(8)}_${todayDate()}_$seq")
+                    .put("targetValue", topApp.ifBlank { "android.focus.session" })
+                    .put("durationSeconds", today.focusToday * 60)
+                    .put("date", todayDate())
+            )
+        }
+        val usagePayload = JSONObject()
+            .put("deviceId", deviceId)
+            .put("syncSequence", seq)
+            .put("usageDeltas", deltas)
+        runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token) }
+
+        FocusPrefs.setLastSyncAt(context, System.currentTimeMillis())
+        SyncOutcome(
+            ok = true,
+            message = "Synced policy v$policyVer ($syncedCount targets)",
+            policyVersion = policyVer,
+            syncedAppCount = syncedCount,
+            executedCommands = cmdsExecuted
+        )
+    }
+
+    suspend fun requestExtension(context: Context, targetValue: String, minutes: Int, reason: String): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
+            val deviceId = FocusPrefs.deviceId(context)
+            val token = FocusPrefs.deviceToken(context)
+            if (deviceId.isBlank() || token.isBlank()) {
+                return@withContext false to "Pair with FocusGuard backend first."
+            }
+            val payload = JSONObject()
+                .put("deviceId", deviceId)
+                .put("deviceName", FocusPrefs.deviceName(context))
+                .put("targetValue", targetValue.ifBlank { "Android Restricted Apps" })
+                .put("requestedMinutes", minutes)
+                .put("reason", reason.ifBlank { "Requested +${minutes}m grace from Android app" })
+            val resp = try {
+                request("POST", "$base/requests/extension", payload.toString(), token)
+            } catch (e: Exception) {
+                return@withContext false to "Failed: ${e.message}"
+            }
+            if (resp.code in 200..299) {
+                true to "Extension request (+${minutes}m) sent to controller"
+            } else {
+                false to "Controller error (${resp.code})"
+            }
+        }
+}

@@ -11,12 +11,14 @@ type TargetType string
 const (
 	TargetApp      TargetType = "APP"
 	TargetWebsite  TargetType = "WEBSITE"
+	TargetDomain   TargetType = "DOMAIN"
 	TargetCategory TargetType = "CATEGORY"
 )
 
 type EnforcementMode string
 
 const (
+	ModeAllow          EnforcementMode = "ALLOW"
 	ModeBlock          EnforcementMode = "BLOCK"
 	ModeFocusOnly      EnforcementMode = "FOCUS_ONLY"
 	ModeScheduledBlock EnforcementMode = "SCHEDULED_BLOCK"

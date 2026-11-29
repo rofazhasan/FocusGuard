@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FocusGuard 3D · Interactive Multi-OS Live Simulator · CSE-3200 RUET</title>
+  <meta name="description"
+    content="3D Interactive Workstation & Real Multi-OS Simulator for FocusGuard v3.0 — macOS, Windows 11, Chrome MV3 & Android 15 synchronized in real time.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="sim.css">
+  <script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+</head>
+
+<body>
+
+  <!-- TOP ACADEMIC & WORKSPACE BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">FG</div>
+      <div>
+        <div class="brand-title">FocusGuard <span>3D Real-OS Simulator</span></div>
+        <div class="brand-sub">CSE-3200 RUET · Roll: <b>2203027</b> (Android, Windows) · <b>2203036</b> (Web, Backend,
+          macOS, Extension) · Prof. Dr. Boshir Ahmed</div>
+      </div>
+    </div>
+
+    <!-- WORKSPACE / CAMERA MODE SWITCHER -->
+    <nav class="modes" id="modeBar">
+      <button data-mode="split" class="on" title="Use macOS, Windows 11 & Android side-by-side in real time">⚡ Live 3-OS
+        Desk</button>
+      <button data-mode="3d" title="Interactive 3D Three.js Workstation">🌐 3D Studio</button>
+      <button data-mode="mac" title="Full-screen interactive macOS Sequoia + Owner Command Center">💻 macOS</button>
+      <button data-mode="win" title="Full-screen interactive Windows 11 + Chrome MV3 + Discord + VS Code">🖥️ Windows
+        11</button>
+      <button data-mode="android" title="Full-screen interactive Android 15 Pixel 8 Pro">📱 Android</button>
+    </nav>
+
+    <div class="kpis">
+      <div class="kpi clickable" id="kpiServerBox" title="Click to simulate Go Backend Outage (Fail-Closed test)">
+        <label>Go Server</label><b id="kServer" class="ok">ONLINE</b>
+      </div>
+      <div class="kpi"><label>Policy</label><b id="kVersion" class="mono info">v7</b></div>
+      <div class="kpi"><label>Shared Budget</label><b id="kBudget" class="mono">71/90m</b></div>
+      <div class="kpi"><label>Events/Dup</label><b class="mono"><span id="kEvents">0</span>/<span id="kDedup"
+            class="warn">0</span></b></div>
+      <button id="btnReset" class="ghost xs" title="Reset (R)">↻</button>
+    </div>
+  </header>
+
+  <!-- COMPACT 14-STEP VIVA PRESENTER BAR -->
+  <section class="presenter" id="presenter">
+    <div class="pres-top">
+      <span class="pres-badge">🎓 VIVA GUIDE</span>
+      <div class="pres-chapters" id="chapterPills"></div>
+      <div class="pres-controls">
+        <button id="btnPrev" class="xs">◀</button>
+        <span class="step-counter mono" id="stepCounter">1/14</span>
+        <button id="btnNext" class="primary xs">Next ▶</button>
+        <button id="btnAuto" class="okb xs">▶ Auto</button>
+        <button id="btnTogglePres" class="ghost xs" title="Collapse/Expand Viva Notes">▾</button>
+      </div>
+    </div>
+    <div class="pres-body" id="presBody">
+      <div class="pres-explain">
+        <div class="pres-meta">
+          <span class="pill info" id="stepModule"></span>
+          <span class="pill ok mono" id="stepOwner"></span>
+          <span class="mono muted" id="stepFile"></span>
+        </div>
+        <h2 id="stepTitle"></h2>
+        <p id="stepDesc"></p>
+      </div>
+      <div class="pres-wire">
+        <div class="wire-head"><span>LIVE PROTOCOL / KERNEL / SQL TRACE</span><span class="ok mono">LIVE SYNC</span>
+        </div>
+        <pre class="mono" id="stepWire"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3D WEBGL INTERACTIVE WORKSTATION CANVAS (Shown in 3D mode) -->
+  <section class="stage-3d" id="stage3d" hidden>
+    <canvas id="canvas3d"></canvas>
+    <div class="hud3d-top">
+      <span class="pill info">Drag to Orbit 3D Desk · Hover &amp; Click any Device to Use Its Real OS</span>
+      <span class="pill ok mono" id="hud3dHover">3D Studio Ready (WebGL)</span>
+    </div>
+    <div class="hud3d-actions">
+      <button class="primary" data-mode="mac">💻 Open macOS MacBook</button>
+      <button class="primary" data-mode="win">🖥️ Open Windows 11 PC</button>
+      <button class="primary" data-mode="android">📱 Pick Up Pixel 8 Pro</button>
+      <button class="danger" id="hud3dLock">🔒 Broadcast Remote Lockdown</button>
+      <button class="okb" id="hud3dUnlock">🔓 Unlock All Devices</button>
+    </div>
+  </section>
+
+  <!-- REAL INTERACTIVE OS WORKSPACE (Split 3-OS or Full-Screen Single OS) -->
+  <main class="desk mode-split" id="desk">
+
+    <!-- ============ 1. REAL MACOS SEQUOIA (MACBOOK PRO · OWNER + APP SHIELD) ============ -->
+    <section class="os-shell mac-shell" id="shell-mac">
+      <div class="shell-bar">
+        <span class="dot ok"></span>
+        <b>MacBook Pro · macOS Sequoia</b>
+        <small>Owner Command Center &amp; macOS App Shield · Roll 2203036</small>
+        <span class="grow"></span>
+        <span class="ver mono" id="mac-ver">v7</span>
+        <button class="xs ghost" data-mode="mac" title="Full-screen macOS">⤢</button>
+      </div>
+      <div class="mac-screen" id="mac-screen">
+        <!-- Real macOS Menu Bar -->
+        <div class="mac-menubar">
+          <span class="apple"></span>
+          <b id="mac-active-menu">FocusGuard</b>
+          <span>File</span><span>Edit</span><span>View</span><span>Window</span>
+          <span class="grow"></span>
+          <span class="mono" id="mac-shield-ind">🛡 Shield ON</span>
+          <span>Wi-Fi</span>
+          <span id="mac-clock">00:30</span>
+        </div>
+        <!-- Owner Live Approval Banners -->
+        <div class="mac-banners" id="mac-banners"></div>
+        <!-- Real macOS Desktop Viewport with Interactive Windows -->
+        <div class="mac-desktop" id="mac-desktop"></div>
+        <!-- Real macOS Translucent Dock -->
+        <div class="mac-dock" id="mac-dock"></div>
+      </div>
+    </section>
+
+    <!-- ============ 2. REAL WINDOWS 11 PC (CHROME MV3 + DISCORD + VS CODE + AGENT) ============ -->
+    <section class="os-shell win-shell" id="shell-win">
+      <div class="shell-bar">
+        <span class="dot" id="win-dot"></span>
+        <b>DESKTOP-RUET-36 · Windows 11</b>
+        <small>Win32 Agent (2203027) &amp; Chrome MV3 (2203036)</small>
+        <span class="grow"></span>
+        <span class="ver mono" id="win-ver">v7</span>
+        <label class="sw" title="Toggle Windows Wi-Fi"><input type="checkbox" id="win-net" checked><i></i></label>
+        <button class="xs ghost" data-mode="win" title="Full-screen Windows 11">⤢</button>
+      </div>
+      <div class="win-screen" id="win-screen">
+        <div class="win-desktop" id="win-desktop"></div>
+        <div class="win-toasts" id="win-toasts"></div>
+        <div class="win-overlay" id="win-overlay"></div>
+        <!-- Real Windows 11 Centered Taskbar -->
+        <div class="win-taskbar" id="win-taskbar"></div>
+      </div>
+    </section>
+
+    <!-- ============ 3. REAL ANDROID 15 PIXEL 8 PRO (REAL LAUNCHER + APPS + VPN) ============ -->
+    <section class="os-shell android-shell" id="shell-android">
+      <div class="shell-bar">
+        <span class="dot" id="android-dot"></span>
+        <b>Pixel 8 Pro · Android 15</b>
+        <small>Compose &amp; VpnService · Roll 2203027</small>
+        <span class="grow"></span>
+        <span class="ver mono" id="android-ver">v7</span>
+        <label class="sw" title="Toggle Android 5G / Airplane Mode"><input type="checkbox" id="android-net"
+            checked><i></i></label>
+        <button class="xs ghost" data-mode="android" title="Full-screen Android">⤢</button>
+      </div>
+      <div class="phone-stage">
+        <div class="phone-3d">
+          <div class="phone-camera"></div>
+          <div class="phone-status">
+            <span id="android-clock">00:30</span>
+            <span class="grow"></span>
+            <span id="android-vpn-ico">🔑 VPN</span>
+            <span id="android-net-ico">5G ▂▄▆█</span>
+            <span>87%</span>
+          </div>
+          <div class="phone-toast" id="android-toast" hidden></div>
+          <div class="phone-body" id="android-body"></div>
+          <div class="phone-overlay" id="android-overlay"></div>
+          <!-- Real Android Gesture / Nav Bar -->
+          <div class="phone-nav">
+            <button id="aNavBack" title="Back">◁</button>
+            <button id="aNavHome" title="Home Launcher">○</button>
+            <button id="aNavFG" title="Open FocusGuard App">🛡</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- COMPACT LIVE OBSERVABILITY BAR (Event Stream + Offline Queue + Mini Topology) -->
+  <section class="bottom">
+    <div class="panel">
+      <div class="ph"><b>Real-Time WebSocket &amp; Protocol Stream</b><small>Go :8080 /ws</small><span
+          class="grow"></span><button class="ghost xs" id="btnClearLog">Clear</button></div>
+      <div class="log mono" id="log"></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><b>Offline FIFO Queue &amp; UUID Idempotency Ledger</b><small>processed_usage_deltas</small></div>
+      <div class="inspector" id="inspector"></div>
+    </div>
+  </section>
+
+  <script src="scene3d.js"></script>
+  <script src="sim.js"></script>
+</body>
+
+</html>

@@ -19,15 +19,19 @@ func (e *Evaluator) IsTargetMatched(target PolicyTarget, candidate string) bool 
 		return false
 	}
 
-	switch target.TargetType {
+	switch TargetType(strings.ToUpper(string(target.TargetType))) {
 	case TargetApp:
-		return candidate == targetVal
-	case TargetWebsite:
+		cleanCand := strings.TrimSuffix(candidate, ".app")
+		cleanTarg := strings.TrimSuffix(targetVal, ".app")
+		return cleanCand == cleanTarg || candidate == targetVal
+	case TargetWebsite, TargetDomain:
 		// Supports domain matching and subdomain wildcard matching (e.g. instagram.com matches www.instagram.com)
-		if candidate == targetVal {
+		targetHost := strings.TrimPrefix(targetVal, "www.")
+		candHost := strings.TrimPrefix(candidate, "www.")
+		if candHost == targetHost {
 			return true
 		}
-		if strings.HasSuffix(candidate, "."+targetVal) {
+		if strings.HasSuffix(candHost, "."+targetHost) {
 			return true
 		}
 		return false
@@ -43,7 +47,14 @@ func (e *Evaluator) IsLimitExceeded(policy Policy, cumulativeUsageSeconds int) b
 	if !policy.IsEnabled {
 		return false
 	}
-	if policy.LimitSeconds <= 0 {
+	if policy.EnforcementMode == ModeAllow {
+		return false
+	}
+	// LimitSeconds == 0 with BLOCK mode means strict 24/7 immediate block
+	if policy.LimitSeconds == 0 && policy.EnforcementMode == ModeBlock {
+		return true
+	}
+	if policy.LimitSeconds < 0 {
 		return false
 	}
 	return cumulativeUsageSeconds >= policy.LimitSeconds

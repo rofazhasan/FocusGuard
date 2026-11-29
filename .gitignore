@@ -31,7 +31,10 @@ DerivedData/
 
 # Android / Gradle
 .gradle/
+**/.gradle/
+**/.kotlin/
 build/
+**/build/
 app/build/
 *.iml
 .idea/
@@ -48,6 +51,7 @@ local.properties
 *.db
 *.db-wal
 *.db-shm
+*.tsbuildinfo
 tests/e2e/*.json
 tests/e2e/*.db*
 .build/

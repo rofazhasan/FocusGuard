@@ -49,12 +49,21 @@ type Device struct {
 	ClientType      ClientType   `json:"clientType"`
 	OSVersion       string       `json:"osVersion"`
 	AppVersion      string       `json:"appVersion"`
+	Role            string       `json:"role,omitempty"`
+	GroupName       string       `json:"groupName,omitempty"`
+	ActiveTarget    string       `json:"activeTarget,omitempty"`
 	Status          DeviceStatus `json:"status"`
 	ProtectionState string       `json:"protectionState"`
 	PolicyVersion   int          `json:"policyVersion"`
 	LastSeenAt      time.Time    `json:"lastSeenAt"`
 	CreatedAt       time.Time    `json:"createdAt"`
 	RevokedAt       *time.Time   `json:"revokedAt,omitempty"`
+}
+
+type UpdateDeviceRequest struct {
+	DeviceName string `json:"deviceName,omitempty"`
+	GroupName  string `json:"groupName,omitempty"`
+	Role       string `json:"role,omitempty"`
 }
 
 type RegisterDeviceRequest struct {

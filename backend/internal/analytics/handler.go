@@ -198,8 +198,12 @@ func (h *Handler) GetDailyAnalytics(w http.ResponseWriter, r *http.Request) {
 				return ss[i].Val > ss[j].Val
 			})
 
+			distractionSec := 0
 			for _, item := range ss {
-				cat, _ := categorizeTarget(item.Key)
+				cat, isDist := categorizeTarget(item.Key)
+				if isDist {
+					distractionSec += item.Val
+				}
 				resp.TopApplications = append(resp.TopApplications, AppUsageDto{
 					Name:         item.Key,
 					TargetValue:  item.Key,
@@ -209,7 +213,7 @@ func (h *Handler) GetDailyAnalytics(w http.ResponseWriter, r *http.Request) {
 					LimitMinutes: 30,
 				})
 			}
-			resp.BudgetUsedMinutes = totalSec / 60
+			resp.BudgetUsedMinutes = distractionSec / 60
 		} else {
 			logger.Error("Failed to query daily analytics usage", "error", err)
 		}
@@ -357,7 +361,6 @@ func (h *Handler) GetWebsiteAnalytics(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
 }
-
 
 // GET /api/v1/analytics/timeline
 func (h *Handler) GetTimeline(w http.ResponseWriter, r *http.Request) {
@@ -769,5 +772,3 @@ func (h *Handler) CalculateIntervalUnionEndpoint(w http.ResponseWriter, r *http.
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(res)
 }
-
-

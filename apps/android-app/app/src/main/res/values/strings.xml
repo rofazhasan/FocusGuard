@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FocusGuard</string>
+    <string name="accessibility_service_description">FocusGuard checks which app is open so it can cover the apps you chose to block while Focus Mode is on. It does not read your screen, messages or anything you type.</string>
+</resources>

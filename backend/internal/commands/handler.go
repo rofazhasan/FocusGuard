@@ -173,10 +173,20 @@ func (h *Handler) AcknowledgeCommand(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"Database error updating command status"}`, http.StatusInternalServerError)
 			return
 		}
+	}
 
-		auditQ := `INSERT INTO audit_logs (id, user_id, action, details, timestamp)
-		          VALUES ($1, 'system', 'REMOTE_COMMAND_ACK', $2, CURRENT_TIMESTAMP)`
-		_, _ = h.db.ExecContext(r.Context(), auditQ, uuid.New().String(), "Command "+cmdID+" status: "+req.Status)
+	if h.wsHub != nil {
+		if claims, ok := middleware.GetUserClaims(r.Context()); ok && claims.UserID != uuid.Nil {
+			h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
+				Event: "COMMAND_ACKNOWLEDGED",
+				Payload: map[string]interface{}{
+					"commandId": cmdID,
+					"status":    req.Status,
+					"details":   req.Details,
+					"updatedAt": time.Now().UTC().Format(time.RFC3339),
+				},
+			})
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -228,5 +238,48 @@ func (h *Handler) GetPendingCommands(w http.ResponseWriter, r *http.Request) {
 		"commands": commands,
 		"count":    len(commands),
 	})
+}
+
+func (h *Handler) ListCommandHistory(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.GetUserClaims(r.Context())
+	if !ok {
+		http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+
+	history := []map[string]interface{}{}
+	if h.db != nil {
+		q := `SELECT rc.id, rc.device_id, COALESCE(d.device_name, 'Fleet Device'), rc.command_type, rc.issued_at, rc.expires_at, rc.status, rc.payload
+		      FROM remote_commands rc
+		      LEFT JOIN devices d ON d.id = rc.device_id
+		      WHERE rc.issued_by = $1
+		      ORDER BY rc.issued_at DESC LIMIT 30`
+		rows, err := h.db.QueryContext(r.Context(), q, claims.UserID.String())
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, devID, devName, cmdType, status, pStr string
+				var issuedAt, expiresAt time.Time
+				if err := rows.Scan(&id, &devID, &devName, &cmdType, &issuedAt, &expiresAt, &status, &pStr); err == nil {
+					var pMap map[string]interface{}
+					_ = json.Unmarshal([]byte(pStr), &pMap)
+					history = append(history, map[string]interface{}{
+						"commandId":   id,
+						"deviceId":    devID,
+						"deviceName":  devName,
+						"commandType": cmdType,
+						"issuedAt":    issuedAt,
+						"expiresAt":   expiresAt,
+						"status":      status,
+						"payload":     pMap,
+					})
+				}
+			}
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(history)
 }
 
