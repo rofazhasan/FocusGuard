@@ -1,6 +1,6 @@
 # FocusGuard — LinkedIn Launch Post & Promo Kit
 
-Use the copy below alongside **`docs/promo/focusguard_linkedin_promo.mp4`** (or the 4 promo cards in **`docs/promo/`**).
+Use the copy below alongside **`docs/promo/focusguard_linkedin_promo.mp4`** (or the 5 promo cards in **`docs/promo/`**).
 
 ---
 
@@ -35,8 +35,8 @@ Would love your feedback, feature ideas, and support from the community! 🙌
 
 ## Included Media Assets (`docs/promo/`)
 - `focusguard_linkedin_promo.mp4` — 1080p LinkedIn-ready showcase video (H.264, 30fps, ~22.6s, Ken Burns motion + AAC ambient audio)
-- `promo_hero_ecosystem.jpg` — Mac, Windows & Android unified workspace hero
+- `promo_hero_ecosystem.png` — 3D MacBook Pro, Windows Desktop & Android unified hero showcasing real FocusGuard UI
 - `promo_01_live_fleet_control.png` — MacBook Pro Command Center + Wi-Fi synced Android device card
 - `promo_02_per_app_quotas.png` — Per-device 5m/15m app & website quotas + live Android Shield overlay card
 - `promo_03_strict_mode_shield.png` — Cross-platform Strict Mode anti-uninstall & Chrome DNR guard card
-- `promo_linkedin_card.jpg` — Overhead twilight LinkedIn announcement card
+- `promo_linkedin_card.png` — Studio LinkedIn announcement card with real FocusGuard lockdown dashboard & Android shield

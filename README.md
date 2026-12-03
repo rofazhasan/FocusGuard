@@ -25,7 +25,7 @@
     <a href="#-documentation--citation">Docs</a>
   </p>
 
-  <img src="docs/promo/promo_hero_ecosystem.jpg" alt="FocusGuard across Mac, Windows, and Android" width="100%" />
+  <img src="docs/promo/promo_hero_ecosystem.png" alt="FocusGuard across Mac, Windows, and Android" width="100%" />
 </div>
 
 ---
@@ -204,7 +204,7 @@ make docker-down
 Ready-to-publish device-framed promotional visuals, a 1080p H.264 showcase video with Ken Burns camera motion & ambient audio, and launch copy are included in [`docs/promo/`](docs/promo/):
 - **1080p LinkedIn Video (22.6s, H.264 + AAC)**: [`docs/promo/focusguard_linkedin_promo.mp4`](docs/promo/focusguard_linkedin_promo.mp4)
 - **Launch Post Copy**: [`docs/promo/LINKEDIN_POST.md`](docs/promo/LINKEDIN_POST.md)
-- **Promo Cards**: [`promo_hero_ecosystem.jpg`](docs/promo/promo_hero_ecosystem.jpg) • [`promo_01_live_fleet_control.png`](docs/promo/promo_01_live_fleet_control.png) • [`promo_02_per_app_quotas.png`](docs/promo/promo_02_per_app_quotas.png) • [`promo_03_strict_mode_shield.png`](docs/promo/promo_03_strict_mode_shield.png) • [`promo_linkedin_card.jpg`](docs/promo/promo_linkedin_card.jpg)
+- **Promo Cards**: [`promo_hero_ecosystem.png`](docs/promo/promo_hero_ecosystem.png) • [`promo_01_live_fleet_control.png`](docs/promo/promo_01_live_fleet_control.png) • [`promo_02_per_app_quotas.png`](docs/promo/promo_02_per_app_quotas.png) • [`promo_03_strict_mode_shield.png`](docs/promo/promo_03_strict_mode_shield.png) • [`promo_linkedin_card.png`](docs/promo/promo_linkedin_card.png)
 
 ---
 
