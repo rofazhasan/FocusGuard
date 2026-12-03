@@ -362,7 +362,12 @@ func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time
 	graceStart := c.gracePeriodStartedAt
 	c.mu.Unlock()
 
-	remainingSec := 60 - int(now.Sub(graceStart).Seconds())
+	strictOn := isStrictModeFileEnabled()
+	graceWindowSec := 60
+	if strictOn {
+		graceWindowSec = 5
+	}
+	remainingSec := graceWindowSec - int(now.Sub(graceStart).Seconds())
 	if remainingSec > 0 {
 		if c.wsHub != nil {
 			c.wsHub.BroadcastToUser(userID, events.EventMessage{
@@ -371,13 +376,14 @@ func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time
 					"browserName":      appName,
 					"remainingSeconds": remainingSec,
 					"status":           diskStatus,
+					"strictMode":       strictOn,
 					"warning":          fmt.Sprintf("FocusGuard Extension %s in %s! Re-enable or reinstall it (%ds).", strings.ToLower(diskStatus), appName, remainingSec),
 				},
 			})
 		}
 	} else {
-		// Only terminate browser if explicitly opted in via ENFORCE_HARD_BROWSER_KILL=true
-		if os.Getenv("ENFORCE_HARD_BROWSER_KILL") == "true" {
+		// Enforce browser block when Strict Mode is ON or ENFORCE_HARD_BROWSER_KILL=true
+		if strictOn || os.Getenv("ENFORCE_HARD_BROWSER_KILL") == "true" {
 			c.forceTerminateBrowser(appName)
 		}
 		if c.wsHub != nil {
@@ -386,6 +392,7 @@ func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time
 				Payload: map[string]interface{}{
 					"browserName": appName,
 					"status":      diskStatus,
+					"strictMode":  strictOn,
 					"reason":      fmt.Sprintf("FocusGuard Extension is %s in %s profile.", strings.ToLower(diskStatus), appName),
 				},
 			})
@@ -396,8 +403,29 @@ func (c *ActivityCollector) checkExtensionWatchdog(appName string, now time.Time
 	}
 }
 
+func isStrictModeFileEnabled() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".focusguard_strict.json"))
+	if err != nil {
+		return false
+	}
+	var st struct {
+		Enabled                bool `json:"enabled"`
+		EnforceChromeExtension bool `json:"enforceChromeExtension"`
+	}
+	if json.Unmarshal(raw, &st) != nil {
+		return false
+	}
+	return st.Enabled && st.EnforceChromeExtension
+}
+
 func (c *ActivityCollector) forceTerminateBrowser(appName string) {
-	if runtime.GOOS == "darwin" && os.Getenv("ENFORCE_HARD_BROWSER_KILL") == "true" {
+	if runtime.GOOS == "darwin" && (isStrictModeFileEnabled() || os.Getenv("ENFORCE_HARD_BROWSER_KILL") == "true") {
+		notify := fmt.Sprintf(`display notification "Strict Mode: Re-enable FocusGuard Extension to use %s." with title "FocusGuard Strict Shield"`, appName)
+		_ = exec.Command("osascript", "-e", notify).Run()
 		script := fmt.Sprintf(`tell application "%s" to quit`, appName)
 		_ = exec.Command("osascript", "-e", script).Run()
 	}

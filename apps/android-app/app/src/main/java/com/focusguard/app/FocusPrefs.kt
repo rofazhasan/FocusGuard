@@ -81,6 +81,13 @@ object FocusPrefs {
     private const val KEY_CONNECTION_MODE = "connectionMode"
     private const val KEY_LAST_NUDGE = "lastNudgeMessage"
     private const val KEY_LAST_NUDGE_AT = "lastNudgeAt"
+    private const val KEY_APP_DAILY_LIMITS = "appDailyLimits" // {pkg: minutes}
+    private const val KEY_REMOTE_APP_DAILY_LIMITS = "remoteAppDailyLimits" // {pkg: seconds}
+    private const val KEY_REMOTE_WEB_DAILY_LIMITS = "remoteWebDailyLimits" // {domain: seconds}
+    private const val KEY_WEB_USAGE_DAY = "webUsageDay"
+    private const val KEY_WEB_USAGE_SECONDS = "webUsageSeconds" // {domain: seconds}
+    private const val KEY_SYNCED_USAGE_DAY = "syncedUsageDay"
+    private const val KEY_SYNCED_USAGE_SNAPSHOT = "syncedUsageSnapshot" // {target: seconds}
 
     private const val DAY_MS = 86_400_000L
 
@@ -241,6 +248,168 @@ object FocusPrefs {
 
     fun effectiveBlockedApps(context: Context): Set<String> =
         blockedApps(context) + effectiveRemoteBlockedApps(context)
+
+    // ---- per-app & per-website daily time limits ------------------------------------------
+
+    @Synchronized
+    fun appDailyLimits(context: Context): Map<String, Int> {
+        val obj = readJson(context, KEY_APP_DAILY_LIMITS)
+        val out = mutableMapOf<String, Int>()
+        obj.keys().forEach { k ->
+            val mins = obj.optInt(k, 0)
+            if (mins > 0) out[k] = mins
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setAppDailyLimit(context: Context, pkg: String, minutes: Int) {
+        if (pkg.isBlank()) return
+        val obj = readJson(context, KEY_APP_DAILY_LIMITS)
+        if (minutes <= 0) {
+            obj.remove(pkg)
+        } else {
+            obj.put(pkg, minutes.coerceIn(1, 720))
+        }
+        prefs(context).edit().putString(KEY_APP_DAILY_LIMITS, obj.toString()).apply()
+    }
+
+    @Synchronized
+    fun remoteAppDailyLimits(context: Context): Map<String, Int> {
+        val obj = readJson(context, KEY_REMOTE_APP_DAILY_LIMITS)
+        val out = mutableMapOf<String, Int>()
+        obj.keys().forEach { k ->
+            val sec = obj.optInt(k, 0)
+            if (sec > 0) out[k] = sec
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setRemoteAppDailyLimits(context: Context, map: Map<String, Int>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> if (v > 0) obj.put(k, v) }
+        prefs(context).edit().putString(KEY_REMOTE_APP_DAILY_LIMITS, obj.toString()).apply()
+    }
+
+    @Synchronized
+    fun remoteWebsiteDailyLimits(context: Context): Map<String, Int> {
+        val obj = readJson(context, KEY_REMOTE_WEB_DAILY_LIMITS)
+        val out = mutableMapOf<String, Int>()
+        obj.keys().forEach { k ->
+            val sec = obj.optInt(k, 0)
+            if (sec > 0) out[k] = sec
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setRemoteWebsiteDailyLimits(context: Context, map: Map<String, Int>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            val norm = k.trim().lowercase(Locale.US).removePrefix("www.")
+            if (norm.isNotBlank() && v > 0) obj.put(norm, v)
+        }
+        prefs(context).edit().putString(KEY_REMOTE_WEB_DAILY_LIMITS, obj.toString()).apply()
+    }
+
+    /** Returns effective daily allowance in seconds for [pkg], or 0 if unlimited. */
+    fun effectiveAppDailyLimitSeconds(context: Context, pkg: String): Int {
+        val localMin = appDailyLimits(context)[pkg] ?: 0
+        val localSec = if (localMin > 0) localMin * 60 else 0
+        val remoteSec = remoteAppDailyLimits(context)[pkg] ?: 0
+        return when {
+            localSec > 0 && remoteSec > 0 -> minOf(localSec, remoteSec)
+            localSec > 0 -> localSec
+            remoteSec > 0 -> remoteSec
+            else -> 0
+        }
+    }
+
+    /** Returns effective daily allowance in seconds for [domain] (exact or subdomain), or 0 if unlimited. */
+    fun effectiveWebsiteDailyLimitSeconds(context: Context, domain: String?): Int {
+        val norm = domain?.trim()?.lowercase(Locale.US)?.removePrefix("www.") ?: ""
+        if (norm.isBlank()) return 0
+        val map = remoteWebsiteDailyLimits(context)
+        var best = 0
+        for ((k, sec) in map) {
+            if (sec <= 0) continue
+            if (norm == k || norm.endsWith(".$k")) {
+                best = if (best == 0) sec else minOf(best, sec)
+            }
+        }
+        return best
+    }
+
+    @Synchronized
+    fun incrementWebsiteUsageSeconds(context: Context, domain: String, deltaSeconds: Int) {
+        val norm = domain.trim().lowercase(Locale.US).removePrefix("www.")
+        if (norm.isBlank() || deltaSeconds <= 0) return
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        val storedDay = p.getString(KEY_WEB_USAGE_DAY, "") ?: ""
+        val map = if (storedDay == today) readJson(context, KEY_WEB_USAGE_SECONDS) else JSONObject()
+        val updated = (map.optInt(norm, 0) + deltaSeconds).coerceAtMost(86_400)
+        map.put(norm, updated)
+        val dirty = p.getInt(KEY_DIRTY_USAGE_SECONDS, 0) + deltaSeconds
+        p.edit()
+            .putString(KEY_WEB_USAGE_DAY, today)
+            .putString(KEY_WEB_USAGE_SECONDS, map.toString())
+            .putInt(KEY_DIRTY_USAGE_SECONDS, dirty)
+            .apply()
+    }
+
+    @Synchronized
+    fun todayWebsiteUsageSeconds(context: Context): Map<String, Int> {
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        if ((p.getString(KEY_WEB_USAGE_DAY, "") ?: "") != today) return emptyMap()
+        val obj = readJson(context, KEY_WEB_USAGE_SECONDS)
+        val out = mutableMapOf<String, Int>()
+        obj.keys().forEach { k ->
+            val v = obj.optInt(k, 0)
+            if (v > 0) out[k] = v
+        }
+        return out
+    }
+
+    fun websiteUsedSecondsForDomain(context: Context, domain: String?): Int {
+        val norm = domain?.trim()?.lowercase(Locale.US)?.removePrefix("www.") ?: ""
+        if (norm.isBlank()) return 0
+        val map = todayWebsiteUsageSeconds(context)
+        var total = 0
+        for ((k, sec) in map) {
+            if (k == norm || k.endsWith(".$norm") || norm.endsWith(".$k")) {
+                total = maxOf(total, sec)
+            }
+        }
+        return total
+    }
+
+    @Synchronized
+    fun syncedUsageSnapshot(context: Context): Map<String, Int> {
+        val today = dayKey(System.currentTimeMillis())
+        val p = prefs(context)
+        if ((p.getString(KEY_SYNCED_USAGE_DAY, "") ?: "") != today) return emptyMap()
+        val obj = readJson(context, KEY_SYNCED_USAGE_SNAPSHOT)
+        val out = mutableMapOf<String, Int>()
+        obj.keys().forEach { k ->
+            val v = obj.optInt(k, 0)
+            if (v > 0) out[k] = v
+        }
+        return out
+    }
+
+    @Synchronized
+    fun saveSyncedUsageSnapshot(context: Context, map: Map<String, Int>) {
+        val today = dayKey(System.currentTimeMillis())
+        val obj = JSONObject()
+        map.forEach { (k, v) -> if (v > 0) obj.put(k, v) }
+        prefs(context).edit()
+            .putString(KEY_SYNCED_USAGE_DAY, today)
+            .putString(KEY_SYNCED_USAGE_SNAPSHOT, obj.toString())
+            .apply()
+    }
 
     // ---- always-on switch -----------------------------------------------------------------
 
@@ -429,6 +598,8 @@ object FocusPrefs {
             .putStringSet(KEY_REMOTE_BLOCKED_APPS, emptySet())
             .putStringSet(KEY_REMOTE_BLOCKED_WEBSITES, emptySet())
             .remove(KEY_REMOTE_TIMED_BLOCKS)
+            .remove(KEY_REMOTE_APP_DAILY_LIMITS)
+            .remove(KEY_REMOTE_WEB_DAILY_LIMITS)
             .remove(KEY_OFFLINE_TIMER_TARGET)
             .remove(KEY_OFFLINE_TIMER_ENDS_AT)
             .remove(KEY_OFFLINE_GRANTED_TARGETS)

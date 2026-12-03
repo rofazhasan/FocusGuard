@@ -1,6 +1,6 @@
 # FocusGuard — Production Makefile & Task Automation
 
-.PHONY: all build test run clean docker-up docker-down seed doctor help install-autostart
+.PHONY: all build test run clean docker-up docker-down seed doctor help install-autostart setup
 
 SHELL := /bin/bash
 
@@ -74,6 +74,10 @@ stop:
 install-autostart:
 	@chmod +x scripts/install-autostart.sh scripts/native-host/focusguard-host.py 2>/dev/null || true
 	@./scripts/install-autostart.sh
+
+setup:
+	@chmod +x scripts/setup.sh 2>/dev/null || true
+	@./scripts/setup.sh
 
 # Docker Commands
 docker-up:

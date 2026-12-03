@@ -75,7 +75,9 @@ data class SyncedPolicyResult(
     val allowedPackages: Set<String>,
     val enabledPolicyCount: Int,
     val blockedWebsites: Set<String> = emptySet(),
-    val timedBlocks: Map<String, Long> = emptyMap()
+    val timedBlocks: Map<String, Long> = emptyMap(),
+    val appDailyLimitsSeconds: Map<String, Int> = emptyMap(),
+    val websiteDailyLimitsSeconds: Map<String, Int> = emptyMap()
 )
 
 data class SyncOutcome(
@@ -169,7 +171,10 @@ object BackendMapper {
             .substringBefore("#")
             .substringBefore(":")
 
-    fun parseSyncedPolicies(jsonText: String): SyncedPolicyResult {
+    fun parseSyncedPolicies(
+        jsonText: String,
+        installedApps: List<Pair<String, String>> = emptyList()
+    ): SyncedPolicyResult {
         val root = JSONObject(jsonText)
         val version = root.optInt("policyVersion", 1)
         val policies = root.optJSONArray("policies") ?: JSONArray()
@@ -178,6 +183,8 @@ object BackendMapper {
         val blockedWebs = mutableSetOf<String>()
         val allowedWebs = mutableSetOf<String>()
         val timedBlocks = mutableMapOf<String, Long>()
+        val appLimits = mutableMapOf<String, Int>()
+        val webLimits = mutableMapOf<String, Int>()
         val nowMs = System.currentTimeMillis()
         var enabledCount = 0
 
@@ -188,13 +195,24 @@ object BackendMapper {
             if (expiresAtMs > 0L && nowMs >= expiresAtMs) continue
             enabledCount++
             val mode = policy.optString("enforcementMode", "BLOCK").uppercase(Locale.US)
+            val limitSeconds = policy.optInt("limitSeconds", 0).coerceAtLeast(0)
             val targets = policy.optJSONArray("targets") ?: continue
             for (j in 0 until targets.length()) {
                 val target = targets.optJSONObject(j) ?: continue
                 val tType = target.optString("targetType", "").uppercase(Locale.US)
                 val tValue = target.optString("targetValue", "")
                 val isWebTarget = tType == "WEBSITE" || tType == "DOMAIN" || (tType != "APP" && isLikelyDomain(tValue))
-                val pkgs = mapTargetToPackages(tType, tValue)
+                val pkgs = mapTargetToPackages(tType, tValue).toMutableSet()
+                if (pkgs.isEmpty() && installedApps.isNotEmpty() && !isWebTarget) {
+                    val lower = tValue.trim().lowercase(Locale.US)
+                    if (lower.isNotBlank()) {
+                        for ((label, pkg) in installedApps) {
+                            if (pkg.equals(lower, ignoreCase = true) || label.lowercase(Locale.US) == lower || label.lowercase(Locale.US).contains(lower)) {
+                                pkgs.add(pkg)
+                            }
+                        }
+                    }
+                }
                 if (mode == "ALLOW") {
                     allowed.addAll(pkgs)
                     if (isWebTarget) allowedWebs.add(normalizeDomainTarget(tValue))
@@ -204,6 +222,19 @@ object BackendMapper {
                         if (isWebTarget) {
                             val d = normalizeDomainTarget(tValue)
                             if (d.isNotBlank()) timedBlocks["web:$d"] = maxOf(timedBlocks["web:$d"] ?: 0L, expiresAtMs)
+                        }
+                    } else if (limitSeconds > 0) {
+                        // Daily allowance budget (e.g. allow YouTube 5m/day, allow instagram.com 5m/day)
+                        pkgs.forEach { pkg ->
+                            val prev = appLimits[pkg]
+                            appLimits[pkg] = if (prev == null) limitSeconds else minOf(prev, limitSeconds)
+                        }
+                        if (isWebTarget) {
+                            val d = normalizeDomainTarget(tValue)
+                            if (d.isNotBlank()) {
+                                val prev = webLimits[d]
+                                webLimits[d] = if (prev == null) limitSeconds else minOf(prev, limitSeconds)
+                            }
                         }
                     } else {
                         blocked.addAll(pkgs)
@@ -215,13 +246,17 @@ object BackendMapper {
                 }
             }
         }
+        allowed.forEach { appLimits.remove(it) }
+        allowedWebs.forEach { webLimits.remove(it) }
         return SyncedPolicyResult(
             policyVersion = version,
             blockedPackages = blocked - allowed,
             allowedPackages = allowed,
             enabledPolicyCount = enabledCount,
             blockedWebsites = blockedWebs - allowedWebs,
-            timedBlocks = timedBlocks
+            timedBlocks = timedBlocks,
+            appDailyLimitsSeconds = appLimits,
+            websiteDailyLimitsSeconds = webLimits
         )
     }
 
@@ -802,7 +837,11 @@ object FocusBackendClient {
         return fmt.format(Date())
     }
 
-    private fun todayDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private fun todayDate(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
+    }
 
     private data class HttpResp(val code: Int, val body: String)
 
@@ -1111,6 +1150,10 @@ object FocusBackendClient {
                 }
                 appsArr.put(obj)
             }
+        val webUsageObj = JSONObject()
+        FocusPrefs.todayWebsiteUsageSeconds(context).forEach { (dom, sec) ->
+            if (sec > 0) webUsageObj.put(dom, sec)
+        }
         val activeTarget = fgLabel.ifBlank { fgPkg }.ifBlank { FocusPrefs.topBlockedApps(context, 1).firstOrNull()?.pkg ?: "" }
         return JSONObject()
             .put("activeTarget", activeTarget)
@@ -1123,6 +1166,7 @@ object FocusBackendClient {
             .put("screenOnSeconds", FocusPrefs.todayScreenOnSeconds(context))
             .put("blockedApps", blockedArr)
             .put("installedApps", appsArr)
+            .put("websiteUsage", webUsageObj)
     }
 
     suspend fun syncAll(context: Context, forceTelemetry: Boolean = true): SyncOutcome = withContext(Dispatchers.IO) {
@@ -1216,29 +1260,18 @@ object FocusBackendClient {
             request("GET", "$base/device/policies/sync?platform=ANDROID", bearerToken = token, context = context)
         }.getOrNull()
         if (polResp != null && polResp.code in 200..299) {
-            val parsed = runCatching { BackendMapper.parseSyncedPolicies(polResp.body) }.getOrNull()
+            val installedForMatch = getInstalledAppsList(context)
+            val parsed = runCatching { BackendMapper.parseSyncedPolicies(polResp.body, installedForMatch) }.getOrNull()
             if (parsed != null) {
-                val prevApps = FocusPrefs.remoteBlockedApps(context)
-                val prevWebs = FocusPrefs.remoteBlockedWebsites(context)
-                val prevTimed = FocusPrefs.remoteTimedBlocks(context, now)
                 policyVer = parsed.policyVersion
-                syncedCount = parsed.blockedPackages.size + parsed.blockedWebsites.size + parsed.timedBlocks.size
+                syncedCount = parsed.blockedPackages.size + parsed.blockedWebsites.size +
+                    parsed.timedBlocks.size + parsed.appDailyLimitsSeconds.size + parsed.websiteDailyLimitsSeconds.size
                 FocusPrefs.setPolicyVersion(context, policyVer)
                 FocusPrefs.setRemoteBlockedApps(context, parsed.blockedPackages)
                 FocusPrefs.setRemoteBlockedWebsites(context, parsed.blockedWebsites)
                 FocusPrefs.setRemoteTimedBlocks(context, parsed.timedBlocks)
-
-                val addedCount = (parsed.blockedPackages - prevApps).size +
-                    (parsed.blockedWebsites - prevWebs).size +
-                    (parsed.timedBlocks.keys - prevTimed.keys).size
-                val removedCount = (prevApps - parsed.blockedPackages).size +
-                    (prevWebs - parsed.blockedWebsites).size
-                if (addedCount > 0 && polResp.code == 200) {
-                    // Notice commands also notify immediately for interactive clicks
-                }
-                if (removedCount > 0 && (prevApps.isNotEmpty() || prevWebs.isNotEmpty())) {
-                    // Unlocked notifications also happen cleanly on RESUME_APP or policy deletion
-                }
+                FocusPrefs.setRemoteAppDailyLimits(context, parsed.appDailyLimitsSeconds)
+                FocusPrefs.setRemoteWebsiteDailyLimits(context, parsed.websiteDailyLimitsSeconds)
             }
         }
 
@@ -1337,25 +1370,30 @@ object FocusBackendClient {
             }
         }
 
-        // 4. Per-App Usage Delta Sync (coalesced to protect battery; skipped unless dirty or forced)
-        if (forceTelemetry || FocusPrefs.dirtyUsageSeconds(context) >= 60) {
+        // 4. Per-App + Per-Website Usage Delta Sync (persistent snapshot so phone screen time & browsing always sync)
+        if (forceTelemetry || FocusPrefs.dirtyUsageSeconds(context) >= 15) {
             val usageMap = FocusPrefs.todayAppUsageSeconds(context)
+            val webUsageMap = FocusPrefs.todayWebsiteUsageSeconds(context)
+            val combinedUsage = LinkedHashMap<String, Int>(usageMap.size + webUsageMap.size)
+            combinedUsage.putAll(usageMap)
+            combinedUsage.putAll(webUsageMap)
             val seq = FocusPrefs.nextSyncSequence(context)
             val deltas = JSONArray()
-            val prevSnapshot = lastSyncedAppSeconds
+            val prevSnapshot = FocusPrefs.syncedUsageSnapshot(context).ifEmpty { lastSyncedAppSeconds }
             val updatedSnapshot = prevSnapshot.toMutableMap()
-            for ((pkg, totalSec) in usageMap) {
-                val prev = prevSnapshot[pkg] ?: 0
+            val utcDay = todayDate()
+            for ((targetKey, totalSec) in combinedUsage) {
+                val prev = prevSnapshot[targetKey] ?: 0
                 val delta = (totalSec - prev).coerceIn(0, 43_200)
                 if (delta > 0) {
                     deltas.put(
                         JSONObject()
-                            .put("id", "android_${deviceId.take(8)}_${todayDate()}_${pkg}_$seq")
-                            .put("targetValue", pkg)
+                            .put("id", "android_${deviceId.take(8)}_${utcDay}_${targetKey}_$seq")
+                            .put("targetValue", targetKey)
                             .put("durationSeconds", delta)
-                            .put("date", todayDate())
+                            .put("date", utcDay)
                     )
-                    updatedSnapshot[pkg] = totalSec
+                    updatedSnapshot[targetKey] = totalSec
                 }
             }
             if (deltas.length() > 0) {
@@ -1366,6 +1404,7 @@ object FocusBackendClient {
                 val usageResp = runCatching { request("POST", "$base/usage/sync", usagePayload.toString(), token, context) }.getOrNull()
                 if (usageResp != null && usageResp.code in 200..299) {
                     lastSyncedAppSeconds = updatedSnapshot
+                    FocusPrefs.saveSyncedUsageSnapshot(context, updatedSnapshot)
                     FocusPrefs.clearDirtyUsage(context)
                 }
             } else {

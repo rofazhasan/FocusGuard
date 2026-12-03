@@ -103,9 +103,29 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     }
 
     /** Fires when a pause or a schedule window changes state while an app is open. */
-    private val recheck = Runnable { evaluate(lastPackage, System.currentTimeMillis()) }
+    private val recheck = Runnable { evaluate(liveForegroundPackage(), System.currentTimeMillis()) }
 
-    /** Instruction-driven battery saver: WS handles instant pushes; 60s safety check only syncs if WS down or dirty telemetry >= 3m. */
+    /** Lightweight 1-second ticker active ONLY when the current foreground app/site has a daily quota limit. */
+    private val quotaTicker = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val pkg = liveForegroundPackage()
+            if (pkg == null || pkg == packageName || overlay != null) return
+            val hasAppLimit = FocusPrefs.effectiveAppDailyLimitSeconds(this@FocusGuardAccessibilityService, pkg) > 0
+            val hasWebLimit = pkg in FocusLogic.BROWSER_PACKAGES &&
+                FocusPrefs.effectiveWebsiteDailyLimitSeconds(this@FocusGuardAccessibilityService, currentBrowserDomain) > 0
+            if (!hasAppLimit && !hasWebLimit) return
+            flushForegroundUsage(now)
+            flushScreenOnDuration(now)
+            if (shouldEnforceOverlay(pkg, currentBrowserDomain, now)) {
+                showOverlay(pkg, now)
+                return
+            }
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
+    /** Instruction-driven battery saver: WS handles instant pushes; 60s safety check syncs if WS down or dirty telemetry >= 20s. */
     private val periodicSync = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
@@ -133,12 +153,27 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             screenReceiverRegistered = true
         }
         FocusBackendClient.setSyncListener {
-            handler.post { evaluate(lastPackage, System.currentTimeMillis()) }
+            handler.post {
+                val livePkg = liveForegroundPackage()
+                if (livePkg != null && livePkg in FocusLogic.BROWSER_PACKAGES) {
+                    scanBrowserDomain()?.let { currentBrowserDomain = it }
+                }
+                evaluate(livePkg, System.currentTimeMillis())
+            }
         }
         FocusBackendClient.registerNetworkMonitor(this)
         FocusPushSocket.start(this)
         handler.removeCallbacks(periodicSync)
         handler.postDelayed(periodicSync, 2_000L)
+    }
+
+    private fun liveForegroundPackage(): String? {
+        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (!activePkg.isNullOrBlank() && activePkg != packageName && !isTransient(activePkg)) {
+            lastPackage = activePkg
+            return activePkg
+        }
+        return lastPackage
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -154,8 +189,10 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             if (pkg in FocusLogic.BROWSER_PACKAGES && now - lastUrlScanAt >= 450L) {
                 lastUrlScanAt = now
                 val domain = scanBrowserDomain()
-                if (domain != currentBrowserDomain) {
+                if (domain != null && domain != currentBrowserDomain) {
+                    flushForegroundUsage(now)
                     currentBrowserDomain = domain
+                    FocusPrefs.setLastForegroundApp(this, pkg, domain)
                     evaluate(pkg, now)
                 }
             }
@@ -177,11 +214,16 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         flushScreenOnDuration(now)
         lastTrackedPkg = pkg
         lastTrackedAt = now
+        val switchedFromDifferentBrowser = lastPackage != pkg
         lastPackage = pkg
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             currentWindowClass = event.className?.toString() ?: ""
         }
-        currentBrowserDomain = if (pkg in FocusLogic.BROWSER_PACKAGES) scanBrowserDomain() else null
+        currentBrowserDomain = if (pkg in FocusLogic.BROWSER_PACKAGES) {
+            scanBrowserDomain() ?: if (switchedFromDifferentBrowser) null else currentBrowserDomain
+        } else {
+            null
+        }
         FocusPrefs.setLastForegroundApp(this, pkg, currentBrowserDomain ?: appLabel(pkg))
         evaluate(pkg, now)
     }
@@ -192,14 +234,35 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             "com.android.chrome:id/url_bar",
             "com.sec.android.app.sbrowser:id/location_bar_edit_text",
             "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.firefox:id/url_bar_title",
             "com.brave.browser:id/url_bar",
-            "com.microsoft.emmx:id/url_bar"
+            "com.microsoft.emmx:id/url_bar",
+            "com.opera.browser:id/url_field",
+            "com.opera.mini.native:id/url_field"
         )
         for (id in candidateIds) {
             val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(id) }.getOrNull()
             val first = nodes?.firstOrNull()?.text?.toString()
             val domain = FocusLogic.extractDomainFromUrlBar(first)
             if (domain != null) return domain
+        }
+        // Fallback: shallow BFS (max 25 nodes) looking for EditText/URL-bar text when browser changes view ID
+        val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 25) {
+            val node = queue.removeFirst()
+            visited++
+            val cls = node.className?.toString().orEmpty()
+            val vid = node.viewIdResourceName.orEmpty().lowercase()
+            if (cls.endsWith("EditText") || vid.contains("url") || vid.contains("omnibox") || vid.contains("address")) {
+                val txt = node.text?.toString()
+                val domain = FocusLogic.extractDomainFromUrlBar(txt)
+                if (domain != null) return domain
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
         }
         return null
     }
@@ -211,6 +274,11 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             val deltaSec = ((now - started) / 1000L).toInt().coerceIn(0, 120)
             if (deltaSec > 0) {
                 FocusPrefs.incrementAppUsageSeconds(this, prev, deltaSec)
+                if (prev in FocusLogic.BROWSER_PACKAGES) {
+                    currentBrowserDomain?.takeIf { it.isNotBlank() }?.let { dom ->
+                        FocusPrefs.incrementWebsiteUsageSeconds(this, dom, deltaSec)
+                    }
+                }
                 lastTrackedAt = now
             }
         } else {
@@ -234,20 +302,46 @@ class FocusGuardAccessibilityService : AccessibilityService() {
         if (!FocusPrefs.isPaired(this)) return
         FocusPushSocket.start(this)
         val dirty = FocusPrefs.dirtyUsageSeconds(this)
-        val needSafetySync = !FocusPushSocket.isConnected || dirty >= 180
+        val needSafetySync = !FocusPushSocket.isConnected || dirty >= 20
         if (!needSafetySync) return
         if (now - lastBgSyncAt < 30_000L) return
         lastBgSyncAt = now
         Thread {
-            runBlocking { FocusBackendClient.syncAll(this@FocusGuardAccessibilityService, forceTelemetry = dirty >= 60) }
-            handler.post { evaluate(lastPackage, System.currentTimeMillis()) }
+            runBlocking { FocusBackendClient.syncAll(this@FocusGuardAccessibilityService, forceTelemetry = dirty >= 15) }
+            handler.post {
+                val livePkg = liveForegroundPackage()
+                if (livePkg != null && livePkg in FocusLogic.BROWSER_PACKAGES) {
+                    scanBrowserDomain()?.let { currentBrowserDomain = it }
+                }
+                evaluate(livePkg, System.currentTimeMillis())
+            }
         }.start()
     }
 
     private fun blockedWebsiteFor(domain: String?, now: Long): String? {
         if (domain.isNullOrBlank()) return null
         val blockedWebs = FocusPrefs.effectiveRemoteBlockedWebsites(this, now)
-        return if (FocusLogic.isDomainBlocked(domain, blockedWebs)) domain else null
+        if (FocusLogic.isDomainBlocked(domain, blockedWebs)) return domain
+        val webLimitSec = FocusPrefs.effectiveWebsiteDailyLimitSeconds(this, domain)
+        if (webLimitSec > 0 && FocusPrefs.websiteUsedSecondsForDomain(this, domain) >= webLimitSec) {
+            return domain
+        }
+        return null
+    }
+
+    private fun isDailyLimitExceeded(pkg: String, domain: String?): Boolean {
+        val appLimitSec = FocusPrefs.effectiveAppDailyLimitSeconds(this, pkg)
+        if (appLimitSec > 0) {
+            val used = FocusPrefs.todayAppUsageSeconds(this)[pkg] ?: 0
+            if (used >= appLimitSec) return true
+        }
+        if (pkg in FocusLogic.BROWSER_PACKAGES && !domain.isNullOrBlank()) {
+            val webLimitSec = FocusPrefs.effectiveWebsiteDailyLimitSeconds(this, domain)
+            if (webLimitSec > 0 && FocusPrefs.websiteUsedSecondsForDomain(this, domain) >= webLimitSec) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isRemoteBlocked(pkg: String, domain: String?, now: Long): Boolean {
@@ -284,17 +378,24 @@ class FocusGuardAccessibilityService : AccessibilityService() {
     private fun shouldEnforceOverlay(pkg: String, domain: String?, now: Long): Boolean {
         if (isDeviceAdminTamperWindow(pkg, now)) return true
         if (isRemoteBlocked(pkg, domain, now)) return true
+        if (isDailyLimitExceeded(pkg, domain)) return true
         if (FocusPrefs.isFocusActive(this, now) && isBlocked(pkg)) return true
         return false
     }
 
     private fun evaluate(pkg: String?, now: Long) {
         handler.removeCallbacks(recheck)
+        handler.removeCallbacks(quotaTicker)
         if (pkg == null) return
         if (shouldEnforceOverlay(pkg, currentBrowserDomain, now)) {
             showOverlay(pkg, now)
         } else {
             removeOverlay()
+            val hasQuota = FocusPrefs.effectiveAppDailyLimitSeconds(this, pkg) > 0 ||
+                (pkg in FocusLogic.BROWSER_PACKAGES && FocusPrefs.effectiveWebsiteDailyLimitSeconds(this, currentBrowserDomain) > 0)
+            if (hasQuota) {
+                handler.postDelayed(quotaTicker, 1000L)
+            }
             if (isBlocked(pkg)) {
                 val wakes = mutableListOf<Long>()
                 val pauseStart = FocusPrefs.pauseStart(this)
@@ -353,6 +454,15 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     private fun reasonText(now: Long): String {
         val targetKey = overlayTargetKey ?: overlayPackage ?: ""
+        val pkg = overlayPackage ?: ""
+        val webLim = FocusPrefs.effectiveWebsiteDailyLimitSeconds(this, targetKey)
+        if (webLim > 0 && FocusPrefs.websiteUsedSecondsForDomain(this, targetKey) >= webLim) {
+            return "Daily website limit reached (${(webLim / 60).coerceAtLeast(1)}m/day)"
+        }
+        val appLim = FocusPrefs.effectiveAppDailyLimitSeconds(this, pkg)
+        if (appLim > 0 && (FocusPrefs.todayAppUsageSeconds(this)[pkg] ?: 0) >= appLim) {
+            return "Daily app limit reached (${(appLim / 60).coerceAtLeast(1)}m/day)"
+        }
         val serverTimerEnd = FocusPrefs.serverTimedExpiry(this, targetKey, now)
         if (serverTimerEnd > now) {
             return "Blocked by Server Timer"
@@ -757,6 +867,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         handler.removeCallbacks(recheck)
+        handler.removeCallbacks(quotaTicker)
         handler.removeCallbacks(periodicSync)
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenReceiver) }
@@ -768,6 +879,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(recheck)
+        handler.removeCallbacks(quotaTicker)
         handler.removeCallbacks(periodicSync)
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenReceiver) }

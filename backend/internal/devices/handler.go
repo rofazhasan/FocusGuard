@@ -583,13 +583,18 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 					hasPol = true
 				}
 			}
-			if hasPol && strings.ToUpper(pol.mode) != "ALLOW" {
-				isBlk = true
-			}
 			usedSec := usageByKey[key]
+			if uSecF, ok := m["usedSeconds"].(float64); ok && int(uSecF) > usedSec {
+				usedSec = int(uSecF)
+			}
 			if usedSec == 0 {
 				if uMin, ok := m["usedMinutes"].(float64); ok && uMin > 0 {
 					usedSec = int(uMin) * 60
+				}
+			}
+			if hasPol && strings.ToUpper(pol.mode) != "ALLOW" {
+				if pol.limitSec == 0 || usedSec >= pol.limitSec {
+					isBlk = true
 				}
 			}
 			cat, _ := m["category"].(string)
@@ -621,31 +626,50 @@ func (h *Handler) GetDeviceApps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. For Browser Extensions or devices without installedApps, surface active usage targets & assigned policies
-	isExt := strings.Contains(strings.ToUpper(plat), "EXTENSION") || strings.ToUpper(plat) == "BROWSER"
-	if isExt {
-		for key, secs := range usageByKey {
-			if seen[key] || key == "" {
+	// 2. Surface visited websites from device healthMetadata.websiteUsage & usage_aggregates (Android, Extension, Mac)
+	webUsageMap := make(map[string]int)
+	if rawWebs, ok := meta["websiteUsage"].(map[string]interface{}); ok {
+		for dom, val := range rawWebs {
+			k := normalizeAppTargetKey(dom)
+			if k == "" {
 				continue
 			}
-			seen[key] = true
-			pol, hasPol := polByKey[key]
-			items = append(items, DeviceAppItem{
-				Name:         key,
-				Target:       key,
-				TargetType:   "WEBSITE",
-				Category:     "Browser Domain",
-				UsedMinutes:  secs / 60,
-				UsedSeconds:  secs,
-				IsForeground: normalizeAppTargetKey(activeTarget) == key,
-				IsBlocked:    hasPol && strings.ToUpper(pol.mode) != "ALLOW" && (pol.limitSec == 0 || secs >= pol.limitSec),
-				PolicyID:     pol.id,
-				PolicyName:   pol.name,
-				LimitSeconds: pol.limitSec,
-				BlockMode:    pol.blockMode,
-				ExpiresAtMs:  pol.expiresAtMs,
-			})
+			if secF, ok := val.(float64); ok && int(secF) > webUsageMap[k] {
+				webUsageMap[k] = int(secF)
+			}
 		}
+	}
+	isExt := strings.Contains(strings.ToUpper(plat), "EXTENSION") || strings.ToUpper(plat) == "BROWSER"
+	for key, secs := range usageByKey {
+		if key == "" || seen[key] {
+			continue
+		}
+		looksLikeWebsite := isExt || (strings.Contains(key, ".") && !strings.HasPrefix(key, "com.") && !strings.HasPrefix(key, "org.") && !strings.HasPrefix(key, "net.") && !strings.HasPrefix(key, "app."))
+		if looksLikeWebsite && secs > webUsageMap[key] {
+			webUsageMap[key] = secs
+		}
+	}
+	for key, secs := range webUsageMap {
+		if seen[key] || key == "" {
+			continue
+		}
+		seen[key] = true
+		pol, hasPol := polByKey[key]
+		items = append(items, DeviceAppItem{
+			Name:         key,
+			Target:       key,
+			TargetType:   "WEBSITE",
+			Category:     "Web Browsing",
+			UsedMinutes:  secs / 60,
+			UsedSeconds:  secs,
+			IsForeground: normalizeAppTargetKey(activeTarget) == key,
+			IsBlocked:    hasPol && strings.ToUpper(pol.mode) != "ALLOW" && (pol.limitSec == 0 || secs >= pol.limitSec),
+			PolicyID:     pol.id,
+			PolicyName:   pol.name,
+			LimitSeconds: pol.limitSec,
+			BlockMode:    pol.blockMode,
+			ExpiresAtMs:  pol.expiresAtMs,
+		})
 	}
 
 	// Ensure any explicit active foreground app or blocked/assigned target appears even if not yet in installedApps
@@ -936,10 +960,21 @@ func (h *Handler) BlockDeviceApp(w http.ResponseWriter, r *http.Request) {
 				"targetValue":     targetVal,
 				"targetType":      tType,
 				"blockMode":       blockMode,
+				"limitSeconds":    req.LimitSeconds,
 				"expiresAtMs":     expiresAtMs,
 				"durationMinutes": req.DurationMinutes,
 			},
 		})
+		if devUUID, err := uuid.Parse(deviceIDStr); err == nil {
+			h.wsHub.SendToDevice(devUUID, events.EventMessage{
+				Event: "SYNC_NOW",
+				Payload: map[string]interface{}{
+					"deviceId":     deviceIDStr,
+					"reason":       "Policy/Quota updated by controller",
+					"limitSeconds": req.LimitSeconds,
+				},
+			})
+		}
 		if req.LimitSeconds == 0 || req.DurationMinutes > 0 {
 			h.wsHub.BroadcastToUser(claims.UserID, events.EventMessage{
 				Event: "REMOTE_COMMAND",

@@ -3,6 +3,7 @@ import SwiftUI
 public struct DashboardView: View {
     @StateObject private var screenTime = ScreenTimeManager.shared
     @StateObject private var viewModel = DashboardViewModel()
+    @StateObject private var strictGuard = StrictModeGuard.shared
 
     @State private var isPolicyEditorPresented: Bool = false
 
@@ -110,6 +111,37 @@ public struct DashboardView: View {
                             onStop: {
                                 viewModel.stopFocusSession()
                             }
+                        )
+
+                        // Strict Mode Anti-Uninstall & Chrome Extension Guard
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Image(systemName: strictGuard.isEnabled ? "lock.shield.fill" : "shield")
+                                    .foregroundColor(strictGuard.isEnabled ? FocusGuardTheme.Colors.success : FocusGuardTheme.Colors.accent)
+                                Text("Strict Mode Shield")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundColor(FocusGuardTheme.Colors.textPrimary)
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { strictGuard.isEnabled },
+                                    set: { newVal in
+                                        _ = strictGuard.setStrictMode(newVal, isFocusSessionActive: viewModel.isFocusActive)
+                                    }
+                                ))
+                                .labelsHidden()
+                                .disabled(strictGuard.isEnabled && viewModel.isFocusActive)
+                            }
+                            Text(strictGuard.statusMessage)
+                                .font(.system(size: 11))
+                                .foregroundColor(FocusGuardTheme.Colors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(16)
+                        .background(FocusGuardTheme.Colors.cardBackground)
+                        .cornerRadius(12)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(strictGuard.isEnabled ? FocusGuardTheme.Colors.success.opacity(0.45) : FocusGuardTheme.Colors.border, lineWidth: 1)
                         )
 
                         // Enrolled Devices Grid

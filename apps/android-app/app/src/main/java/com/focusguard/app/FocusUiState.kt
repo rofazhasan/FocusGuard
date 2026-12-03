@@ -37,6 +37,12 @@ class FocusUiState(private val context: Context) {
         private set
     var remoteTimedBlocks by mutableStateOf<Map<String, Long>>(emptyMap())
         private set
+    var appDailyLimits by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+    var remoteAppDailyLimits by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+    var remoteWebsiteDailyLimits by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
     var serverOnline by mutableStateOf(false)
         private set
     var pushConnected by mutableStateOf(false)
@@ -109,6 +115,9 @@ class FocusUiState(private val context: Context) {
         remoteBlocked = FocusPrefs.remoteBlockedApps(context)
         remoteBlockedWebsites = FocusPrefs.remoteBlockedWebsites(context)
         remoteTimedBlocks = FocusPrefs.remoteTimedBlocks(context)
+        appDailyLimits = FocusPrefs.appDailyLimits(context)
+        remoteAppDailyLimits = FocusPrefs.remoteAppDailyLimits(context)
+        remoteWebsiteDailyLimits = FocusPrefs.remoteWebsiteDailyLimits(context)
         serverOnline = FocusPrefs.isServerOnline(context)
         pushConnected = FocusPushSocket.isConnected
         screenOnSeconds = FocusPrefs.todayScreenOnSeconds(context)
@@ -161,6 +170,11 @@ class FocusUiState(private val context: Context) {
 
     fun updateBlocked(apps: Set<String>) {
         FocusPrefs.setBlockedApps(context, apps)
+        refresh()
+    }
+
+    fun updateAppDailyLimit(pkg: String, minutes: Int) {
+        FocusPrefs.setAppDailyLimit(context, pkg, minutes)
         refresh()
     }
 

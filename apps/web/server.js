@@ -301,6 +301,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Direct 1-tap Android APK download over same Wi-Fi LAN (http://<LAN-IP>:3001/download/android)
+  if (rawUrl === '/download/android' || rawUrl === '/download/android.apk') {
+    const apkPath = path.resolve(PUBLIC_DIR, '..', '..', 'dist', 'FocusGuard-Android-v1.1.apk');
+    fs.stat(apkPath, (err, stat) => {
+      applySecurityHeaders(res);
+      if (err || !stat.isFile()) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Android APK not built yet. Run make setup or build apps/android-app.' }));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Length': stat.size,
+        'Content-Disposition': 'attachment; filename="FocusGuard-Android.apk"',
+        'Cache-Control': 'no-cache'
+      });
+      fs.createReadStream(apkPath).pipe(res);
+    });
+    return;
+  }
+
   // Reverse-proxy REST API & Health checks so single-origin and LAN devices work seamlessly
   if (rawUrl.startsWith('/api/') || rawUrl === '/health' || rawUrl === '/ready') {
     return proxyHttpRequest(req, res);

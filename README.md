@@ -16,15 +16,16 @@
   </p>
 
   <p>
-    <a href="#-quick-start">Quick Start</a> •
+    <a href="#-1-click-production-setup">1-Click Setup</a> •
     <a href="#-live-platform-showcase">Showcase</a> •
+    <a href="#-strict-mode--anti-tamper">Strict Mode</a> •
     <a href="#-system-architecture">Architecture</a> •
-    <a href="#-core-capabilities">Capabilities</a> •
-    <a href="#-repository-structure">Repo Map</a> •
     <a href="#-api-reference">API</a> •
-    <a href="#-testing--verification">Testing</a> •
-    <a href="#-documentation--citation">Docs & Report</a>
+    <a href="#-linkedin--promo-kit">Promo Kit</a> •
+    <a href="#-documentation--citation">Docs</a>
   </p>
+
+  <img src="docs/promo/promo_hero_ecosystem.jpg" alt="FocusGuard across Mac, Windows, and Android" width="100%" />
 </div>
 
 ---
@@ -154,44 +155,56 @@ flowchart TB
 
 ---
 
-## ⚡ Quick Start
+## 🔒 Strict Mode & Anti-Tamper
 
-### 1. Recommended: Auto-Start + Local Stack
+FocusGuard protects focus for **students, deep workers, and families/children** with consent-based Strict Mode across every platform:
 
+| Platform | Anti-Uninstall Protection | Browser / Bypass Guard | Per-App & Website Quotas |
+|---|---|---|---|
+| **macOS** (`apps/macos`) | Locks `/Applications/FocusGuard.app` with `chflags -R uchg` while Strict Mode is ON (cannot drag to Trash until Strict Mode is turned off outside active sessions). | Monitors Chrome/Brave/Edge extension integrity (`StrictModeGuard.swift` + Go collector); if the FocusGuard extension is deleted or disabled in Strict Mode, Chrome is blocked until restored. | Native Screen Time (`FamilyControls` / `ManagedSettings`) + live app/website collector. |
+| **Windows** (`apps/windows-agent`, `apps/windows`) | Denies install-folder deletion via `icacls` (`StrictModeGuard.cs`) while Strict Mode is ON and restores permissions cleanly when turned off. | Watches Chrome & Edge `Preferences` for `jnpljfmmmfopepjdgfipnmeicopamffl`; blocks browser bypass if the extension is removed/disabled during Strict Mode. | Windows process enforcement + Chrome/Edge MV3 DNR + server per-device caps. |
+| **Android** (`apps/android-app`) | Android `DeviceAdminReceiver` disables app uninstallation + guards the Device Admin deactivation screen during focus/remote locks. | `AccessibilityService` blocks restricted apps and in-browser websites (Chrome, Samsung Internet, Firefox, Brave, Edge, Opera) + Dual-Auth System App Lock. | Independent per-app daily limits (e.g., YouTube `15m/day`, Contacts `5m/day`) + server per-device app & website allowances. |
+
+---
+
+## ⚡ 1-Click Production Setup
+
+### macOS & Linux (1 Command)
 ```bash
 git clone https://github.com/rofazhasan/FocusGuard.git
 cd FocusGuard
-
-# Register Chrome/Brave/Edge/Arc/Firefox Native Messaging Host + macOS LaunchAgent
-make install-autostart
-
-# Build and start Backend (:8080) & Web Command Center (:3001)
-make start
+make setup
 ```
+This single command builds the Go backend (`:8080`), registers Chrome/Brave/Edge/Arc/Firefox Native Messaging Auto-Start + macOS Login Agent, builds `/Applications/FocusGuard.app`, packages the browser extension, starts the Web Command Center (`http://localhost:3001`), and opens Chrome.
 
-- **Web Command Center**: `http://localhost:3001`
-- **REST API**: `http://localhost:8080/api/v1`
-- **WebSocket Gateway**: `ws://localhost:8080/ws`
-- **Stop local services anytime**: `make stop`
+### Windows 10 / 11 (1-Click PowerShell)
+```powershell
+git clone https://github.com/rofazhasan/FocusGuard.git
+cd FocusGuard
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+Builds `backend\bin\server.exe`, registers Chrome/Edge/Brave Native Messaging Auto-Start & Windows Login Task, compiles the Windows agent (if `.NET` SDK is installed), and launches the Web Command Center.
 
-> Once `make install-autostart` has been run, opening Chrome with the FocusGuard extension automatically starts `:8080` and `:3001` whenever they are not already running.
+### Browser Extension & Android Phone (Zero-Config)
+- **Chrome / Edge / Brave**: Open `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select `apps/extension` (deterministic ID: `jnpljfmmmfopepjdgfipnmeicopamffl`). Once installed, Chrome automatically wakes the local FocusGuard server whenever needed.
+- **Android Phone (Same Wi-Fi)**:
+  1. Open `http://<YOUR-COMPUTER-LAN-IP>:3001/download/android` on your phone (or install `dist/FocusGuard-Android-v1.1.apk`).
+  2. Open **Settings** -> enter the 6-char code (`FG-XXXXXX`) from `http://localhost:3001` -> tap **Pair Device**. FocusGuard auto-discovers your server over Wi-Fi with zero IP configuration.
 
-### 2. Load Browser Extension & Android App
-
-- **Chrome / Chromium / Edge / Brave**:
-  1. Open `chrome://extensions` and enable **Developer mode**.
-  2. Click **Load unpacked** and select `apps/extension` (deterministic ID: `jnpljfmmmfopepjdgfipnmeicopamffl`), or use the packaged zip at `dist/focusguard-extension-v1.0.0.zip`.
-  3. Enable **Allow in Incognito** for full coverage.
-- **Android App**:
-  1. Install `dist/FocusGuard-Android-v1.1.apk` on your phone (or build from `apps/android-app`).
-  2. Connect your phone and computer to the **same Wi-Fi network**, enter the `FG-XXXXXX` pairing code from `http://localhost:3001` in **Settings**, and tap **Pair Device** — the server API URL is discovered automatically.
-
-### 3. Docker Compose (PostgreSQL + Backend + Web)
-
+### Docker Compose (Production Cluster)
 ```bash
-make docker-up
-# Tears down cleanly with: make docker-down
+make docker-up   # PostgreSQL 16 + Go Backend (:8080) + Web Dashboard (:3001)
+make docker-down
 ```
+
+---
+
+## 📣 LinkedIn & Promo Kit
+
+Ready-to-publish device-framed promotional visuals, a 1080p H.264 showcase video with Ken Burns camera motion & ambient audio, and launch copy are included in [`docs/promo/`](docs/promo/):
+- **1080p LinkedIn Video (22.6s, H.264 + AAC)**: [`docs/promo/focusguard_linkedin_promo.mp4`](docs/promo/focusguard_linkedin_promo.mp4)
+- **Launch Post Copy**: [`docs/promo/LINKEDIN_POST.md`](docs/promo/LINKEDIN_POST.md)
+- **Promo Cards**: [`promo_hero_ecosystem.jpg`](docs/promo/promo_hero_ecosystem.jpg) • [`promo_01_live_fleet_control.png`](docs/promo/promo_01_live_fleet_control.png) • [`promo_02_per_app_quotas.png`](docs/promo/promo_02_per_app_quotas.png) • [`promo_03_strict_mode_shield.png`](docs/promo/promo_03_strict_mode_shield.png) • [`promo_linkedin_card.jpg`](docs/promo/promo_linkedin_card.jpg)
 
 ---
 

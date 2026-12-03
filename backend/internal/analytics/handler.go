@@ -285,46 +285,91 @@ func (h *Handler) GetDailyAnalytics(w http.ResponseWriter, r *http.Request) {
 				reportedScreenSec = int(v)
 			}
 			iconByTarget := make(map[string]string)
+			labelByTarget := make(map[string]string)
+			mergedTargetSec := make(map[string]int)
 			if inst, ok := meta["installedApps"].([]interface{}); ok {
 				for _, raw := range inst {
 					if m, ok := raw.(map[string]interface{}); ok {
 						pkg, _ := m["pkg"].(string)
+						lbl, _ := m["label"].(string)
 						ic, _ := m["icon"].(string)
-						if pkg != "" && ic != "" {
-							iconByTarget[strings.ToLower(pkg)] = ic
+						if pkg != "" {
+							low := strings.ToLower(pkg)
+							if ic != "" {
+								iconByTarget[low] = ic
+							}
+							if lbl != "" {
+								labelByTarget[low] = lbl
+							}
+							if uSec, ok := m["usedSeconds"].(float64); ok && int(uSec) > mergedTargetSec[low] {
+								mergedTargetSec[low] = int(uSec)
+							}
 						}
 					}
 				}
 			}
-			var topApps []AppUsageDto
-			sumAggSec := 0
+			if rawWebs, ok := meta["websiteUsage"].(map[string]interface{}); ok {
+				for dom, v := range rawWebs {
+					norm := normalizeTarget(dom)
+					if secF, ok := v.(float64); ok && norm != "" && int(secF) > mergedTargetSec[norm] {
+						mergedTargetSec[norm] = int(secF)
+					}
+				}
+			}
 			aRows, aErr := h.db.QueryContext(r.Context(), `
 				SELECT target_value, COALESCE(SUM(total_duration_seconds), 0)
 				FROM usage_aggregates
 				WHERE user_id = $1 AND device_id = $2 AND date = $3
-				GROUP BY target_value ORDER BY SUM(total_duration_seconds) DESC LIMIT 8
+				GROUP BY target_value ORDER BY SUM(total_duration_seconds) DESC LIMIT 16
 			`, claims.UserID.String(), dr.did, todayStr)
 			if aErr == nil {
 				for aRows.Next() {
 					var tv string
 					var sec int
 					if err := aRows.Scan(&tv, &sec); err == nil && sec > 0 {
-						if sec > maxCap {
-							sec = maxCap
+						low := normalizeTarget(tv)
+						if sec > mergedTargetSec[low] {
+							mergedTargetSec[low] = sec
 						}
-						sumAggSec += sec
-						cat, _ := categorizeTarget(tv)
-						topApps = append(topApps, AppUsageDto{
-							Name:        tv,
-							TargetValue: tv,
-							Category:    cat,
-							Icon:        iconByTarget[strings.ToLower(tv)],
-							UsedMinutes: sec / 60,
-							UsedSeconds: sec,
-						})
 					}
 				}
 				aRows.Close()
+			}
+			type devUsageKV struct {
+				target string
+				sec    int
+			}
+			var devUsageList []devUsageKV
+			sumAggSec := 0
+			for k, sec := range mergedTargetSec {
+				if sec <= 0 {
+					continue
+				}
+				if sec > maxCap {
+					sec = maxCap
+				}
+				sumAggSec += sec
+				devUsageList = append(devUsageList, devUsageKV{target: k, sec: sec})
+			}
+			sort.Slice(devUsageList, func(i, j int) bool { return devUsageList[i].sec > devUsageList[j].sec })
+			var topApps []AppUsageDto
+			for idx, item := range devUsageList {
+				if idx >= 8 {
+					break
+				}
+				cat, _ := categorizeTarget(item.target)
+				displayName := labelByTarget[item.target]
+				if displayName == "" {
+					displayName = item.target
+				}
+				topApps = append(topApps, AppUsageDto{
+					Name:        displayName,
+					TargetValue: item.target,
+					Category:    cat,
+					Icon:        iconByTarget[item.target],
+					UsedMinutes: item.sec / 60,
+					UsedSeconds: item.sec,
+				})
 			}
 			screenSec := reportedScreenSec
 			if screenSec == 0 {
@@ -422,6 +467,33 @@ func (h *Handler) GetWebsiteAnalytics(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			rows.Close()
+
+			// Also merge device-reported mobile/browser websiteUsage from health_metadata
+			if dRows, dErr := h.db.QueryContext(r.Context(), `SELECT COALESCE(health_metadata, '{}') FROM devices WHERE user_id = $1 AND status != 'REVOKED'`, claims.UserID.String()); dErr == nil {
+				for dRows.Next() {
+					var metaStr string
+					if err := dRows.Scan(&metaStr); err == nil && metaStr != "" && metaStr != "{}" {
+						var meta map[string]interface{}
+						if json.Unmarshal([]byte(metaStr), &meta) == nil {
+							if rawWebs, ok := meta["websiteUsage"].(map[string]interface{}); ok {
+								for dom, val := range rawWebs {
+									norm := normalizeTarget(dom)
+									if secF, ok := val.(float64); ok && isWebsiteTarget(norm) {
+										sec := int(secF)
+										if sec > maxCap {
+											sec = maxCap
+										}
+										if sec > domainSums[norm] {
+											domainSums[norm] = sec
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				dRows.Close()
+			}
 			for _, s := range domainSums {
 				totalSec += s
 			}

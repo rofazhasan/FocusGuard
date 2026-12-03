@@ -156,4 +156,49 @@ class BackendSyncTest {
             FocusBackendClient.normalizeBaseUrl("https://my-mac.tail1234.ts.net/api/v1/")
         )
     }
+
+    @Test
+    fun parsesDailyQuotaPoliciesAndMatchesAppLabels() {
+        val json = """
+            {
+              "policyVersion": 12,
+              "policies": [
+                {
+                  "name": "YouTube 5m Cap",
+                  "isEnabled": true,
+                  "enforcementMode": "BLOCK",
+                  "limitSeconds": 300,
+                  "targets": [
+                    {"targetType": "APP", "targetValue": "com.google.android.youtube"}
+                  ]
+                },
+                {
+                  "name": "Contacts 5m Cap",
+                  "isEnabled": true,
+                  "enforcementMode": "BLOCK",
+                  "limitSeconds": 300,
+                  "targets": [
+                    {"targetType": "APP", "targetValue": "Contacts"}
+                  ]
+                },
+                {
+                  "name": "Instagram Web 5m Cap",
+                  "isEnabled": true,
+                  "enforcementMode": "BLOCK",
+                  "limitSeconds": 300,
+                  "targets": [
+                    {"targetType": "WEBSITE", "targetValue": "instagram.com"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val installed = listOf("Contacts" to "com.google.android.contacts")
+        val parsed = BackendMapper.parseSyncedPolicies(json, installed)
+        assertEquals(300, parsed.appDailyLimitsSeconds["com.google.android.youtube"])
+        assertEquals(300, parsed.appDailyLimitsSeconds["com.google.android.contacts"])
+        assertEquals(300, parsed.websiteDailyLimitsSeconds["instagram.com"])
+        assertTrue("com.google.android.youtube" !in parsed.blockedPackages)
+        assertTrue("instagram.com" !in parsed.blockedWebsites)
+    }
 }

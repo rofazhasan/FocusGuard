@@ -1128,15 +1128,18 @@ function renderDeviceScreenTimesGrid(deviceList) {
         </div>
         ${apps.length > 0 ? `
           <div style="display:flex;flex-direction:column;gap:6px;">
-            ${apps.map(a => `
+            ${apps.map(a => {
+              const title = a.name || a.appName || a.targetValue || "App";
+              const sec = a.usedSeconds ?? a.totalSeconds ?? 0;
+              return `
               <div class="screentime-app-row">
                 <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  ${renderAppIconHtml(a, 24)}
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(a.appName || "App")}</span>
+                  ${renderAppIconHtml({ name: title, icon: a.icon }, 24)}
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);">${escapeHtml(title)}</span>
                 </div>
-                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(a.totalSeconds))}</span>
-              </div>
-            `).join("")}
+                <span style="font-family:var(--font-mono);color:var(--text-secondary);flex-shrink:0;">${escapeHtml(a.formattedTime || formatDurationCompact(sec))}</span>
+              </div>`;
+            }).join("")}
           </div>
         ` : `<div style="font-size:12px;color:var(--text-muted);">No app screen time recorded yet today.</div>`}
         ${safeId ? `<button class="btn btn-xs btn-outline" style="margin-top:auto;" onclick="window.inspectDeviceApps('${safeId}')">Manage Apps & Shield</button>` : ""}
@@ -1164,10 +1167,13 @@ function renderAppsDeviceSelector() {
       remoteToolbar.style.display = "block";
       remoteToolbar.innerHTML = `
         <span class="form-label">Remote Actions for ${escapeHtml(dev?.deviceName || "Paired Device")}:</span>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; align-items: center;">
           <button class="btn btn-sm btn-danger" onclick="window.dispatchDeviceCommand('${safeId}', 'LOCKDOWN_DEVICE')">🚨 Lockdown Device</button>
           <button class="btn btn-sm btn-outline-success" onclick="window.dispatchDeviceCommand('${safeId}', 'UNLOCK_DEVICE')">🔓 Unlock</button>
           <button class="btn btn-sm btn-secondary" onclick="window.openRemoteCommandModal('${safeId}', '${safeName}')">💬 Nudge / Push URL</button>
+          <input id="paired-web-quota-domain" type="text" class="form-input" placeholder="Website (e.g. youtube.com)" style="max-width: 190px; padding: 6px 10px; font-size: 12px;" />
+          <input id="paired-web-quota-mins" type="number" min="0" max="720" value="5" class="form-input" title="Allowed minutes/day (0 = block forever)" style="width: 72px; padding: 6px 8px; font-size: 12px;" />
+          <button class="btn btn-sm btn-primary" onclick="window.applyPairedDeviceWebsiteQuota('${safeId}')">⏳ Allow Site Nm/d</button>
         </div>
       `;
     } else {
@@ -1330,7 +1336,9 @@ function renderRunningAppsGrid() {
         const minsLeft = Math.max(1, Math.ceil((app.expiresAtMs - nowMs) / 60000));
         badgeHtml = `<span class="kpi-badge badge-red">⏱ TIMER • ${minsLeft}m LEFT</span>`;
       } else if (app.isBlocked) {
-        badgeHtml = `<span class="kpi-badge badge-red">${app.limitSeconds > 0 ? `CAP ${Math.round(app.limitSeconds / 60)}m` : "🔒 BLOCKED FOREVER"}</span>`;
+        badgeHtml = `<span class="kpi-badge badge-red">${app.limitSeconds > 0 ? `CAP ${Math.round(app.limitSeconds / 60)}m REACHED` : "🔒 BLOCKED FOREVER"}</span>`;
+      } else if (app.limitSeconds > 0) {
+        badgeHtml = `<span class="kpi-badge badge-yellow">⏳ ALLOW ${Math.max(1, Math.round(app.limitSeconds / 60))}m/DAY</span>`;
       } else if (app.isForeground) {
         badgeHtml = `<span class="kpi-badge badge-green">● USING NOW</span>`;
       } else if (isSystem) {
@@ -1363,10 +1371,12 @@ function renderRunningAppsGrid() {
 
           <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border-subtle);">
             ${app.isBlocked || app.policyId
-          ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}')">🔓 Unlock</button>`
-          : `<button class="btn btn-xs btn-danger" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 0, ${isSystem})">🚫 Block Forever</button>
-             <button class="btn btn-xs btn-secondary" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 30, ${isSystem})">⏱ Timer 30m</button>
-             <button class="btn btn-xs btn-outline" onclick="window.promptPairedDeviceTimer('${devId}', '${safeTarget}', '${safeName}', '${safeType}', ${isSystem})">⏱ Custom</button>`
+          ? `<button class="btn btn-xs btn-outline-success" onclick="window.unblockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}')">🔓 Unlock</button>
+             <button class="btn btn-xs btn-outline" onclick="window.promptPairedDeviceDailyCap('${devId}', '${safeTarget}', '${safeName}', '${safeType}', ${isSystem})">⏳ Change Cap</button>`
+          : `<button class="btn btn-xs btn-primary" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 300, 0, ${isSystem})">⏳ Allow 5m/d</button>
+             <button class="btn btn-xs btn-outline" onclick="window.promptPairedDeviceDailyCap('${devId}', '${safeTarget}', '${safeName}', '${safeType}', ${isSystem})">⏳ Custom Cap</button>
+             <button class="btn btn-xs btn-danger" onclick="window.blockPairedDeviceApp('${devId}', '${safeTarget}', '${safeName}', '${safeType}', 0, 0, ${isSystem})">🚫 Block Forever</button>
+             <button class="btn btn-xs btn-secondary" onclick="window.promptPairedDeviceTimer('${devId}', '${safeTarget}', '${safeName}', '${safeType}', ${isSystem})">⏱ Block Timer</button>`
         }
           </div>
         </div>
@@ -1559,6 +1569,30 @@ window.promptPairedDeviceTimer = async function (deviceId, targetValue, appName,
     return;
   }
   await window.blockPairedDeviceApp(deviceId, targetValue, appName, targetType, 0, mins, isSystemApp);
+};
+
+window.promptPairedDeviceDailyCap = async function (deviceId, targetValue, appName, targetType = "APP", isSystemApp = false) {
+  const raw = prompt(`Allow '${appName || targetValue}' for how many minutes per day on this device?`, "5");
+  if (!raw) return;
+  const mins = parseInt(raw.trim(), 10);
+  if (!Number.isFinite(mins) || mins < 1 || mins > 720) {
+    showToast("Enter between 1 and 720 minutes/day", "alert");
+    return;
+  }
+  await window.blockPairedDeviceApp(deviceId, targetValue, appName, targetType, mins * 60, 0, isSystemApp);
+};
+
+window.applyPairedDeviceWebsiteQuota = async function (deviceId) {
+  const domEl = document.getElementById("paired-web-quota-domain");
+  const minEl = document.getElementById("paired-web-quota-mins");
+  const domain = (domEl?.value || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+  if (!domain || !domain.includes(".")) {
+    showToast("Enter a valid website domain (e.g. youtube.com, instagram.com)", "alert");
+    return;
+  }
+  const mins = Math.max(0, Math.min(720, parseInt((minEl?.value || "5"), 10) || 0));
+  await window.blockPairedDeviceApp(deviceId, domain, domain, "WEBSITE", mins * 60, 0, false);
+  if (domEl) domEl.value = "";
 };
 
 window.unblockPairedDeviceApp = async function (deviceId, targetValue, appName) {
