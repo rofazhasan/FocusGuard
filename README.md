@@ -21,7 +21,7 @@
     <a href="#-strict-mode--anti-tamper">Strict Mode</a> •
     <a href="#-system-architecture">Architecture</a> •
     <a href="#-api-reference">API</a> •
-    <a href="#-linkedin--promo-kit">Promo Kit</a> •
+    <a href="#-media--showcase-kit">Promo Kit</a> •
     <a href="#-documentation--citation">Docs</a>
   </p>
 
@@ -199,11 +199,10 @@ make docker-down
 
 ---
 
-## 📣 LinkedIn & Promo Kit
+## 📣 Media & Showcase Kit
 
-Ready-to-publish device-framed promotional visuals, a 1080p H.264 showcase video with Ken Burns camera motion & ambient audio, and launch copy are included in [`docs/promo/`](docs/promo/):
-- **1080p LinkedIn Video (22.6s, H.264 + AAC)**: [`docs/promo/focusguard_linkedin_promo.mp4`](docs/promo/focusguard_linkedin_promo.mp4)
-- **Launch Post Copy**: [`docs/promo/LINKEDIN_POST.md`](docs/promo/LINKEDIN_POST.md)
+Ready-to-publish device-framed visuals and a 1080p H.264 showcase video with Ken Burns camera motion & ambient audio are included in [`docs/promo/`](docs/promo/):
+- **1080p Showcase Video (22.6s, H.264 + AAC)**: [`docs/promo/focusguard_linkedin_promo.mp4`](docs/promo/focusguard_linkedin_promo.mp4)
 - **Promo Cards**: [`promo_hero_ecosystem.png`](docs/promo/promo_hero_ecosystem.png) • [`promo_01_live_fleet_control.png`](docs/promo/promo_01_live_fleet_control.png) • [`promo_02_per_app_quotas.png`](docs/promo/promo_02_per_app_quotas.png) • [`promo_03_strict_mode_shield.png`](docs/promo/promo_03_strict_mode_shield.png) • [`promo_linkedin_card.png`](docs/promo/promo_linkedin_card.png)
 
 ---

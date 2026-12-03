@@ -55,3 +55,6 @@ local.properties
 tests/e2e/*.json
 tests/e2e/*.db*
 .build/
+
+# Local marketing draft (keep local, do not push to GitHub)
+docs/promo/LINKEDIN_POST.md
