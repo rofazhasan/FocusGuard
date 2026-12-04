@@ -1,6 +1,7 @@
 package com.focusguard.app
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.PowerManager
 import android.util.Base64
 import kotlinx.coroutines.runBlocking
@@ -14,18 +15,26 @@ import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLSocketFactory
 
 /**
  * Battery-optimal instruction-driven RFC-6455 WebSocket push channel.
- * Replaces continuous 5-second HTTP polling with a single idle TCP listener
- * that wakes Android sync only when the Server actually issues an instruction
- * (REMOTE_COMMAND, POLICY_UPDATED, SYNC_NOW, TIME_EXTENSION_DECIDED, etc.).
+ *
+ * Design for always-on + minimal battery drain:
+ * - Single kernel-parked TCP socket (0% CPU while idle waiting for server instructions).
+ * - Zero continuous WakeLock; acquires a short bounded PARTIAL_WAKE_LOCK only for the ~100ms
+ *   it takes to execute an incoming server instruction when the screen is off.
+ * - Avoids expensive 254-IP LAN subnet scans in the background when screen is off or on cooldown.
+ * - Immediately wakes from reconnect backoff when network state changes or screen turns on.
  */
 object FocusPushSocket {
 
     private val running = AtomicBoolean(false)
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    @Volatile
+    private var uiListener: (() -> Unit)? = null
     @Volatile
     var isConnected: Boolean = false
         private set
@@ -34,10 +43,36 @@ object FocusPushSocket {
     @Volatile
     private var workerThread: Thread? = null
     @Volatile
-    private var onStateChanged: (() -> Unit)? = null
+    private var lastBgSubnetScanAt: Long = 0L
+
+    private const val BG_SUBNET_SCAN_COOLDOWN_MS = 3L * 60L * 1000L
 
     fun setStateListener(listener: (() -> Unit)?) {
-        onStateChanged = listener
+        uiListener = listener
+    }
+
+    fun addStateListener(listener: () -> Unit) {
+        if (!listeners.contains(listener)) {
+            listeners.add(listener)
+        }
+    }
+
+    fun removeStateListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    private fun notifyStateChanged() {
+        runCatching { uiListener?.invoke() }
+        for (l in listeners) {
+            runCatching { l.invoke() }
+        }
+    }
+
+    private fun hasAnyNetwork(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.activeNetwork != null
+        }.getOrDefault(true)
     }
 
     fun start(context: Context) {
@@ -49,14 +84,22 @@ object FocusPushSocket {
             var backoffMs = 2_000L
             while (running.get() && FocusPrefs.isPaired(appCtx)) {
                 try {
-                    val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    val interactive = pm?.isInteractive ?: true
-                    if (!interactive && !FocusPrefs.isServerOnline(appCtx)) {
-                        Thread.sleep(15_000L)
+                    if (!hasAnyNetwork(appCtx)) {
+                        isConnected = false
+                        notifyStateChanged()
+                        runCatching { Thread.sleep(30_000L) }
                         continue
                     }
 
-                    val resolved = FocusBackendClient.resolveBestEndpoint(appCtx)
+                    val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    val interactive = pm?.isInteractive ?: true
+                    val now = System.currentTimeMillis()
+                    val allowSubnetScan = interactive && (now - lastBgSubnetScanAt >= BG_SUBNET_SCAN_COOLDOWN_MS)
+                    if (allowSubnetScan) {
+                        lastBgSubnetScanAt = now
+                    }
+
+                    val resolved = FocusBackendClient.resolveBestEndpoint(appCtx, allowSubnetScan = allowSubnetScan)
                     val baseUrl = resolved?.first ?: FocusBackendClient.normalizeBaseUrl(FocusPrefs.backendUrl(appCtx))
                     val mode = resolved?.second ?: if (baseUrl.startsWith("https://", true)) "REMOTE_FALLBACK" else "LAN_PRIMARY"
                     FocusPrefs.setBackendUrl(appCtx, baseUrl)
@@ -69,17 +112,23 @@ object FocusPushSocket {
                     val host = wsUri.host ?: throw IllegalStateException("Missing WS host")
                     val port = if (wsUri.port > 0) wsUri.port else if (wsUri.scheme == "wss") 443 else 80
                     val socket = if (wsUri.scheme == "wss") {
-                        SSLSocketFactory.getDefault().createSocket(host, port)
+                        SSLSocketFactory.getDefault().createSocket().apply {
+                            keepAlive = true
+                            tcpNoDelay = true
+                            connect(InetSocketAddress(host, port), 6_000)
+                        }
                     } else {
                         val lanNet = FocusBackendClient.findLanNetwork(appCtx)
                         val created = runCatching {
                             lanNet?.socketFactory?.createSocket()?.apply {
                                 keepAlive = true
+                                tcpNoDelay = true
                                 connect(InetSocketAddress(host, port), 5_000)
                             }
                         }.getOrNull()
                         created ?: Socket().apply {
                             keepAlive = true
+                            tcpNoDelay = true
                             connect(InetSocketAddress(host, port), 5_000)
                         }
                     }
@@ -107,20 +156,17 @@ object FocusPushSocket {
                             "Connected to Server — offline grace cleared."
                         )
                     }
-                    onStateChanged?.invoke()
+                    notifyStateChanged()
 
                     // One-shot initial sync on fresh WS connect so policies/commands queued while offline apply immediately
-                    runBlocking { FocusBackendClient.syncAll(appCtx, forceTelemetry = true) }
+                    withBriefWakeLock(appCtx, "FocusGuard:WsConnectSync", 15_000L) {
+                        runBlocking { FocusBackendClient.syncAll(appCtx, forceTelemetry = false) }
+                    }
 
                     readLoop(appCtx, deviceId, socket, input, out)
                 } catch (_: Exception) {
                     isConnected = false
-                    onStateChanged?.invoke()
-                    runBlocking {
-                        if (FocusBackendClient.discoverBackendUrl(appCtx, skipStoredUrl = true) != null) {
-                            backoffMs = 500L
-                        }
-                    }
+                    notifyStateChanged()
                 } finally {
                     isConnected = false
                     runCatching { activeSocket?.close() }
@@ -128,10 +174,13 @@ object FocusPushSocket {
                 }
 
                 if (!running.get() || !FocusPrefs.isPaired(appCtx)) break
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val maxBackoff = if (pm?.isInteractive == false) 120_000L else 60_000L
                 runCatching { Thread.sleep(backoffMs) }
-                backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
+                backoffMs = (backoffMs * 2).coerceAtMost(maxBackoff)
             }
             running.set(false)
+            notifyStateChanged()
         }, "FocusGuard-PushWS").apply {
             isDaemon = true
             start()
@@ -145,9 +194,11 @@ object FocusPushSocket {
         activeSocket = null
         workerThread?.interrupt()
         workerThread = null
+        notifyStateChanged()
     }
 
     fun triggerImmediatePingOrReconnect(context: Context) {
+        if (!FocusPrefs.isPaired(context)) return
         if (!isConnected) {
             stop()
             start(context)
@@ -155,8 +206,23 @@ object FocusPushSocket {
     }
 
     fun restartOnNetworkChange(context: Context) {
+        if (!FocusPrefs.isPaired(context)) return
+        lastBgSubnetScanAt = 0L
         stop()
         start(context)
+    }
+
+    private inline fun withBriefWakeLock(context: Context, tag: String, timeoutMs: Long, block: () -> Unit) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wl = runCatching { pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag) }.getOrNull()
+        runCatching { wl?.acquire(timeoutMs) }
+        try {
+            block()
+        } finally {
+            runCatching {
+                if (wl?.isHeld == true) wl.release()
+            }
+        }
     }
 
     private fun buildWsUri(apiBaseUrl: String, token: String, deviceId: String): URI {
@@ -293,8 +359,8 @@ object FocusPushSocket {
             val dev = payload?.optString("deviceId", "") ?: ""
             if (dev.isBlank() || dev == ownDeviceId) {
                 FocusPrefs.clearPairing(ctx)
-                onStateChanged?.invoke()
-                stop()
+                FocusKeepAliveService.stop(ctx)
+                notifyStateChanged()
             }
             return
         }
@@ -320,9 +386,12 @@ object FocusPushSocket {
             }
         }
 
-        runBlocking {
-            FocusBackendClient.syncAll(ctx, forceTelemetry = true)
+        // Brief bounded wake lock strictly during instruction execution so screen-off commands always complete cleanly
+        withBriefWakeLock(ctx, "FocusGuard:ExecInstruction", 15_000L) {
+            runBlocking {
+                FocusBackendClient.syncAll(ctx, forceTelemetry = false)
+            }
         }
-        onStateChanged?.invoke()
+        notifyStateChanged()
     }
 }

@@ -63,6 +63,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         FocusBackendClient.registerNetworkMonitor(applicationContext)
+        if (FocusPrefs.isPaired(applicationContext)) {
+            FocusKeepAliveService.ensureRunning(applicationContext)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
@@ -105,10 +108,10 @@ fun FocusGuardHome(resumeCount: Int) {
     LaunchedEffect(state.deviceToken) {
         if (state.isPaired) {
             FocusPushSocket.setStateListener { state.refresh() }
-            FocusPushSocket.start(context.applicationContext)
+            FocusKeepAliveService.ensureRunning(context.applicationContext)
             state.syncNow()
         } else {
-            FocusPushSocket.stop()
+            FocusKeepAliveService.stop(context.applicationContext)
         }
     }
 

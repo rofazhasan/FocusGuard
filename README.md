@@ -149,7 +149,7 @@ flowchart TB
 | **Zero-Manual-Server Startup** | Chrome/Firefox Native Messaging host (`com.focusguard.host`) + macOS `LaunchAgent` automatically build/start `:8080` and `:3001` whenever the extension runs, while `PolicyCache` + `DNRPolicyCompiler` enforce cached/local rules immediately with zero gap. |
 | **Zero-Config Android LAN Sync** | Automatic Wi-Fi `Network` binding (works even when Cellular data is active), `WifiManager.MulticastLock` UDP `:38491` discovery, dual-port `:3001`/`:8080` `/24` fallback scan, `/api/lan-info` health verification, and seamless HTTPS relay fallback across networks. |
 | **Browser MV3 DNR Shield** | PSL-aware domain normalization (`.co.uk`, `.ac.bd`, `.github.io`), priority-layered `declarativeNetRequest` dynamic (`100` Allow / `50` Block / `20` Category) and session (`300` Allow / `200` Lockdown) rules, 60s idle detection, and SPA navigation tracking. |
-| **Android Anti-Tamper & Dual-Auth** | Full-screen `AccessibilityService` overlay for blocked apps & in-browser domains, `DeviceAdminReceiver` anti-uninstall protection, Dual-Auth System App Lock (Settings stays unlocked unless both user & controller authorize), timed/indefinite server blocks, and 15m offline straight wait timer. |
+| **Android Always-On & Anti-Tamper** | Full-screen `AccessibilityService` overlay for blocked apps & in-browser domains, battery-optimal `FocusKeepAliveService` + `FocusBootReceiver` (~0% idle CPU WebSocket push listener that executes server instructions even when the app is closed or after reboot), `DeviceAdminReceiver` anti-uninstall protection, Dual-Auth System App Lock, and 15m offline wait timer. |
 | **Fleet Command Center** | Live screen-on & per-app usage cards with uploaded app icons, 1-click app/site block & timed unlock, 6-char pairing (`FG-XXXXXX`), extension time-request approvals, policy simulator/explainer, 5-point diagnostics, and audit ledger. |
 | **Dual Database Engine** | Zero-config embedded **SQLite** with WAL mode (`backend/focusguard.db`) for local runs, or **PostgreSQL 16** via Docker Compose / `DB_*` environment variables for multi-container production deployments. |
 
@@ -185,11 +185,14 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 ```
 Builds `backend\bin\server.exe`, registers Chrome/Edge/Brave Native Messaging Auto-Start & Windows Login Task, compiles the Windows agent (if `.NET` SDK is installed), and launches the Web Command Center.
 
-### Browser Extension & Android Phone (Zero-Config)
+### Browser Extension & Android Phone (Easy Setup)
 - **Chrome / Edge / Brave**: Open `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select `apps/extension` (deterministic ID: `jnpljfmmmfopepjdgfipnmeicopamffl`). Once installed, Chrome automatically wakes the local FocusGuard server whenever needed.
-- **Android Phone (Same Wi-Fi)**:
-  1. Open `http://<YOUR-COMPUTER-LAN-IP>:3001/download/android` on your phone (or install `dist/FocusGuard-Android-v1.1.apk`).
-  2. Open **Settings** -> enter the 6-char code (`FG-XXXXXX`) from `http://localhost:3001` -> tap **Pair Device**. FocusGuard auto-discovers your server over Wi-Fi with zero IP configuration.
+- **Android Phone (Same Wi-Fi — 4 Quick Steps)**:
+  1. **Install the App**: Open `http://<YOUR-COMPUTER-LAN-IP>:3001/download/android` on your phone (or transfer and install [`dist/FocusGuard-Android-v1.1.apk`](dist/FocusGuard-Android-v1.1.apk)).
+  2. **Pair with Your Server**: Open FocusGuard -> go to **Settings** -> enter the 6-character code (`FG-XXXXXX`) from `http://localhost:3001` -> tap **Pair Device** (auto-discovers your computer on Wi-Fi — no IP needed).
+  3. **Enable App & Web Blocking**: Tap **Turn on accessibility service** and enable **FocusGuard** so it can enforce focus locks and app/website limits.
+  4. **Enable Always-On (No Battery Drain)**: Tap **Allow Always-On (1-Tap)** in Focus/Settings (sets battery to **Unrestricted**) and optionally tap **Enable Device Admin** to prevent accidental uninstall.
+  > **Done!** You can close or swipe FocusGuard out of Recents — `FocusKeepAliveService` keeps a lightweight idle WebSocket connection (`~0%` idle CPU) and auto-starts on reboot (`FocusBootReceiver`), so any instruction sent from the server runs instantly without opening the app. *(Note: On Xiaomi/MIUI, Oppo, Vivo, or Huawei phones, also enable **Autostart** in App Info if prompted by your phone's battery manager.)*
 
 ### Docker Compose (Production Cluster)
 ```bash
@@ -214,7 +217,7 @@ Ready-to-publish device-framed visuals and a 1080p H.264 showcase video with Ken
 | [`backend/`](backend/) | Go API server (`cmd/server/main.go`), Chi router, WebSocket hub, pairing, policy evaluator, SQLite/Postgres store, UDP `:38491` discovery |
 | [`apps/web/`](apps/web/) | Fleet Command Center UI (`index.html`, `app.js`, `companion.html`) & Node reverse proxy + LAN/tunnel helper (`server.js`) |
 | [`apps/extension/`](apps/extension/) | Manifest V3 extension: `service-worker.js`, `dnr-compiler.js`, `domain-matcher.js`, `policy-engine.js`, popup & options |
-| [`apps/android-app/`](apps/android-app/) | Kotlin + Jetpack Compose Android app: `AccessibilityService`, `FocusDeviceAdminReceiver`, `FocusBackendClient`, `FocusPushSocket` |
+| [`apps/android-app/`](apps/android-app/) | Kotlin + Jetpack Compose Android app: `AccessibilityService`, `FocusKeepAliveService`, `FocusBootReceiver`, `FocusDeviceAdminReceiver`, `FocusBackendClient`, `FocusPushSocket` |
 | [`apps/macos/`](apps/macos/) | Native Swift macOS app (`FamilyControls` / `ManagedSettings`) and Proof A verification harness |
 | [`apps/windows/`](apps/windows/) & [`apps/windows-agent/`](apps/windows-agent/) | Tauri/Rust desktop client and C# Windows agent |
 | [`apps/simulator/`](apps/simulator/) | Interactive Vite/React 3D FocusGuard ecosystem simulator |

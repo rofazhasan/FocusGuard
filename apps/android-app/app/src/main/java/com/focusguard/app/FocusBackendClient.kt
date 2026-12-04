@@ -302,6 +302,8 @@ object FocusBackendClient {
     @Volatile
     private var lastSyncedAppSeconds: Map<String, Int> = emptyMap()
     private val networkMonitorRegistered = AtomicBoolean(false)
+    private val syncInFlight = AtomicBoolean(false)
+    private val syncPending = AtomicBoolean(false)
     @Volatile
     private var onSyncListener: (() -> Unit)? = null
 
@@ -316,6 +318,9 @@ object FocusBackendClient {
             val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (FocusPrefs.isPaired(appCtx)) {
+                        FocusKeepAliveService.ensureRunning(appCtx)
+                    }
                     FocusPushSocket.restartOnNetworkChange(appCtx)
                     triggerImmediateReconnectSync(appCtx)
                 }
@@ -327,6 +332,9 @@ object FocusBackendClient {
                     if (hasInternet) {
                         val shouldPromote = isWifiOrLan && FocusPrefs.connectionMode(appCtx) == "REMOTE_FALLBACK"
                         if (!FocusPrefs.isServerOnline(appCtx) || shouldPromote) {
+                            if (FocusPrefs.isPaired(appCtx)) {
+                                FocusKeepAliveService.ensureRunning(appCtx)
+                            }
                             FocusPushSocket.restartOnNetworkChange(appCtx)
                             triggerImmediateReconnectSync(appCtx)
                         }
@@ -521,7 +529,7 @@ object FocusBackendClient {
      * 2. PRIMARY REDISCOVERY: UDP LAN broadcast + fast /24 subnet scan if on Wi-Fi and stored LAN IP changed
      * 3. SECONDARY FALLBACK: Cross-network HTTPS/relay endpoint (for mobile data / external Wi-Fi)
      */
-    fun resolveBestEndpoint(context: Context): Pair<String, String>? {
+    fun resolveBestEndpoint(context: Context, allowSubnetScan: Boolean = true): Pair<String, String>? {
         val onLan = isLocalOrWifiTransportActive(context)
         val lanCandidate = FocusPrefs.lanBackendUrl(context).trim().ifBlank {
             val current = FocusPrefs.backendUrl(context).trim()
@@ -532,7 +540,7 @@ object FocusBackendClient {
             return normalizeBaseUrl(lanCandidate) to "LAN_PRIMARY"
         }
 
-        if (onLan) {
+        if (onLan && allowSubnetScan) {
             val discovered = discoverBackendUrl(context, skipStoredUrl = true)
             if (!discovered.isNullOrBlank()) {
                 FocusPrefs.setLanBackendUrl(context, discovered)
@@ -1001,6 +1009,7 @@ object FocusBackendClient {
             if (status == "APPROVED" && deviceId.isNotBlank() && deviceToken.isNotBlank()) {
                 FocusPrefs.saveCredentials(context, base, deviceId, deviceToken)
                 FocusPrefs.setPendingSessionId(context, "")
+                FocusKeepAliveService.ensureRunning(context)
                 syncAll(context)
                 PairOutcome(
                     ok = true,
@@ -1170,15 +1179,31 @@ object FocusBackendClient {
     }
 
     suspend fun syncAll(context: Context, forceTelemetry: Boolean = true): SyncOutcome = withContext(Dispatchers.IO) {
+        if (!syncInFlight.compareAndSet(false, true)) {
+            syncPending.set(true)
+            return@withContext SyncOutcome(ok = true, message = "Sync queued")
+        }
+        try {
+            var lastResult = performSyncOnce(context, forceTelemetry)
+            while (syncPending.getAndSet(false)) {
+                lastResult = performSyncOnce(context, forceTelemetry = false)
+            }
+            lastResult
+        } finally {
+            syncInFlight.set(false)
+        }
+    }
+
+    private fun performSyncOnce(context: Context, forceTelemetry: Boolean): SyncOutcome {
         var base = normalizeBaseUrl(FocusPrefs.backendUrl(context))
         var resolvedMode = FocusPrefs.connectionMode(context)
         val deviceId = FocusPrefs.deviceId(context)
         val token = FocusPrefs.deviceToken(context)
         if (deviceId.isBlank() || token.isBlank()) {
-            return@withContext SyncOutcome(ok = false, message = "Not paired with FocusGuard backend.")
+            return SyncOutcome(ok = false, message = "Not paired with FocusGuard backend.")
         }
 
-        resolveBestEndpoint(context)?.let { (bestUrl, mode) ->
+        resolveBestEndpoint(context, allowSubnetScan = forceTelemetry)?.let { (bestUrl, mode) ->
             base = bestUrl
             resolvedMode = mode
         }
@@ -1235,7 +1260,7 @@ object FocusBackendClient {
             FocusPrefs.setConnectionMode(context, "OFFLINE")
             onSyncListener?.invoke()
             val code = hbResp?.code ?: 0
-            return@withContext SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Offline / reconnecting ($code)…")
+            return SyncOutcome(ok = false, message = if (code == 401 || code == 403) "Device token revoked/expired ($code)" else "Offline / reconnecting ($code)…")
         }
         FocusPrefs.setBackendUrl(context, base)
         FocusPrefs.setConnectionMode(context, resolvedMode)
@@ -1243,7 +1268,7 @@ object FocusBackendClient {
         if (newIconsUploaded.isNotEmpty()) {
             FocusPrefs.markIconPackagesUploaded(context, newIconsUploaded)
         }
-        FocusPushSocket.start(context)
+        FocusKeepAliveService.ensureRunning(context)
 
         FocusPrefs.setServerOnline(context, true)
         val revokedOfflineGrace = FocusPrefs.clearOfflineAccessOnReconnect(context)
@@ -1414,7 +1439,7 @@ object FocusBackendClient {
 
         FocusPrefs.setLastSyncAt(context, System.currentTimeMillis())
         onSyncListener?.invoke()
-        SyncOutcome(
+        return SyncOutcome(
             ok = true,
             message = "Synced policy v$policyVer ($syncedCount targets)",
             policyVersion = policyVer,

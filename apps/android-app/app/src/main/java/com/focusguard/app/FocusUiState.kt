@@ -47,6 +47,10 @@ class FocusUiState(private val context: Context) {
         private set
     var pushConnected by mutableStateOf(false)
         private set
+    var keepAliveActive by mutableStateOf(false)
+        private set
+    var batteryUnrestricted by mutableStateOf(false)
+        private set
     var screenOnSeconds by mutableIntStateOf(0)
         private set
     var systemLockDeviceAuthorized by mutableStateOf(false)
@@ -120,6 +124,8 @@ class FocusUiState(private val context: Context) {
         remoteWebsiteDailyLimits = FocusPrefs.remoteWebsiteDailyLimits(context)
         serverOnline = FocusPrefs.isServerOnline(context)
         pushConnected = FocusPushSocket.isConnected
+        keepAliveActive = FocusKeepAliveService.isActive()
+        batteryUnrestricted = FocusKeepAliveService.isBatteryOptimizationIgnored(context)
         screenOnSeconds = FocusPrefs.todayScreenOnSeconds(context)
         systemLockDeviceAuthorized = FocusPrefs.isSystemLockDeviceAuthorized(context)
         systemLockServerRequested = FocusPrefs.isSystemLockServerRequested(context)
@@ -312,7 +318,7 @@ class FocusUiState(private val context: Context) {
     }
 
     fun unpairBackend() {
-        FocusPushSocket.stop()
+        FocusKeepAliveService.stop(context)
         FocusPrefs.clearPairing(context)
         syncStatusMessage = "Disconnected from backend."
         refresh()

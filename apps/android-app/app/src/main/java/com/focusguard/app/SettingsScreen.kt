@@ -2,6 +2,7 @@ package com.focusguard.app
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
@@ -368,27 +369,63 @@ fun SettingsScreen(state: FocusUiState, now: State<Long>) {
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = if (state.batteryUnrestricted) {
+                    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                } else {
+                    CardDefaults.cardColors()
+                }
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Keep blocking reliable", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Some phones (Xiaomi, Oppo, Vivo, Huawei, Samsung) stop background services to save battery. " +
-                            "Set FocusGuard to “Unrestricted” or exclude it from battery optimisation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "Always-On Background & Battery",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
-                    OutlinedButton(
-                        onClick = {
-                            open(
-                                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
-                                "Open Settings > Battery and exclude FocusGuard."
-                            )
+                    Text(
+                        text = if (state.batteryUnrestricted) {
+                            "🟢 Battery Unrestricted — FocusGuard stays ready for instant server instructions in the background with ultra-low power idle push (0% idle CPU)."
+                        } else {
+                            "⚡ Tap below to exempt FocusGuard from Android Doze / OEM battery killers so server instructions run instantly without opening the app."
                         },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Battery optimisation settings") }
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.batteryUnrestricted) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    if (!state.batteryUnrestricted) {
+                        Button(
+                            onClick = {
+                                val direct = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(direct) }.onFailure {
+                                    open(
+                                        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                        "Open Settings > Battery and set FocusGuard to Unrestricted."
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Allow Always-On Background (1-Tap)") }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                open(
+                                    Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                                    "Open Settings > Battery and exclude FocusGuard."
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Battery optimisation: Unrestricted ✓") }
+                    }
                     OutlinedButton(
                         onClick = {
                             open(

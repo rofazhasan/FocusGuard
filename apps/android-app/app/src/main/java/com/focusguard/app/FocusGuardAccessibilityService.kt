@@ -162,7 +162,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             }
         }
         FocusBackendClient.registerNetworkMonitor(this)
-        FocusPushSocket.start(this)
+        FocusKeepAliveService.ensureRunning(this)
         handler.removeCallbacks(periodicSync)
         handler.postDelayed(periodicSync, 2_000L)
     }
@@ -300,7 +300,7 @@ class FocusGuardAccessibilityService : AccessibilityService() {
 
     private fun maybeBackgroundSync(now: Long) {
         if (!FocusPrefs.isPaired(this)) return
-        FocusPushSocket.start(this)
+        FocusKeepAliveService.ensureRunning(this)
         val dirty = FocusPrefs.dirtyUsageSeconds(this)
         val needSafetySync = !FocusPushSocket.isConnected || dirty >= 20
         if (!needSafetySync) return
@@ -885,7 +885,10 @@ class FocusGuardAccessibilityService : AccessibilityService() {
             runCatching { unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
         }
-        FocusPushSocket.stop()
+        // Keep FocusPushSocket alive if paired so server instructions still execute via FocusKeepAliveService
+        if (!FocusPrefs.isPaired(this)) {
+            FocusPushSocket.stop()
+        }
         removeOverlay()
         super.onDestroy()
     }
